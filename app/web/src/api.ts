@@ -27,6 +27,7 @@ export type TaskSummary = {
   error: string | null;
   merge_status: MergeStatus;
   merge_error: string | null;
+  archived_at: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -42,6 +43,11 @@ export type TaskSegment = {
 
 export type TaskDetail = TaskSummary & SynthesisSettings & {
   segments: TaskSegment[];
+};
+
+export type DownloadArtifact = {
+  blob: Blob;
+  filename: string;
 };
 
 export async function checkHealth(): Promise<boolean> {
@@ -85,10 +91,33 @@ export async function createTask(
   return response.json() as Promise<TaskDetail>;
 }
 
-export async function getTasks(): Promise<TaskSummary[]> {
-  const response = await fetch("/api/tasks");
+export async function getTasks(archived = false): Promise<TaskSummary[]> {
+  const response = await fetch(archived ? "/api/tasks?archived=true" : "/api/tasks");
   if (!response.ok) throw await apiError(response);
   return response.json() as Promise<TaskSummary[]>;
+}
+
+export async function archiveCompletedTasks(): Promise<number> {
+  const response = await fetch("/api/tasks/archive-completed", { method: "POST" });
+  if (!response.ok) throw await apiError(response);
+  const result = await response.json() as { archived_count: number };
+  return result.archived_count;
+}
+
+export async function downloadBatch(taskIds: string[]): Promise<DownloadArtifact> {
+  return requestArtifact(
+    "/api/outputs/batch-download",
+    { task_ids: taskIds },
+    "声笺-完整音频.zip",
+  );
+}
+
+export async function mergeOutputs(taskIds: string[], title: string): Promise<DownloadArtifact> {
+  return requestArtifact(
+    "/api/outputs/merge",
+    { task_ids: taskIds, title },
+    `${title.trim() || "声笺-合并音频"}.mp3`,
+  );
 }
 
 export async function getTask(taskId: string): Promise<TaskDetail> {
@@ -130,6 +159,32 @@ async function mutateTask(url: string, method: "POST"): Promise<TaskDetail> {
   const response = await fetch(url, { method });
   if (!response.ok) throw await apiError(response);
   return response.json() as Promise<TaskDetail>;
+}
+
+async function requestArtifact(
+  url: string,
+  body: Record<string, unknown>,
+  fallbackFilename: string,
+): Promise<DownloadArtifact> {
+  const response = await fetch(url, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(body),
+  });
+  if (!response.ok) throw await apiError(response);
+  return {
+    blob: await response.blob(),
+    filename: responseFilename(response.headers.get("Content-Disposition")) ?? fallbackFilename,
+  };
+}
+
+function responseFilename(disposition: string | null): string | null {
+  if (!disposition) return null;
+  const encoded = disposition.match(/filename\*=UTF-8''([^;]+)/i)?.[1];
+  if (encoded) {
+    try { return decodeURIComponent(encoded); } catch { return encoded; }
+  }
+  return disposition.match(/filename="?([^";]+)"?/i)?.[1] ?? null;
 }
 
 async function apiError(response: Response): Promise<Error> {

@@ -14,7 +14,10 @@ import {
 
 export type TaskOperation = "cancel" | "retry" | "regenerate" | "merge" | "delete";
 
-export function useTaskHistory() {
+export function useTaskHistory({
+  archived = false,
+  enabled = true,
+}: { archived?: boolean; enabled?: boolean } = {}) {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
   const [error, setError] = useState("");
   const [expandedTasks, setExpandedTasks] = useState<Record<string, TaskDetail>>({});
@@ -22,7 +25,7 @@ export function useTaskHistory() {
 
   const refresh = useCallback(async () => {
     try {
-      const latestTasks = await getTasks();
+      const latestTasks = await getTasks(archived);
       setTasks(latestTasks);
       const expandedIds = Object.keys(expandedTasksRef.current);
       if (expandedIds.length) {
@@ -33,17 +36,25 @@ export function useTaskHistory() {
     } catch (reason) {
       setError(messageFrom(reason));
     }
-  }, []);
+  }, [archived]);
 
   useEffect(() => {
     expandedTasksRef.current = expandedTasks;
   }, [expandedTasks]);
 
   useEffect(() => {
-    void refresh();
+    if (enabled) void refresh();
+  }, [enabled, refresh]);
+
+  const hasActiveTasks = tasks.some((task) => (
+    task.status === "queued" || task.status === "running" || task.merge_status === "merging"
+  ));
+
+  useEffect(() => {
+    if (!enabled || archived || !hasActiveTasks) return;
     const timer = window.setInterval(() => { void refresh(); }, 1_000);
     return () => window.clearInterval(timer);
-  }, [refresh]);
+  }, [archived, enabled, hasActiveTasks, refresh]);
 
   const toggle = useCallback(async (taskId: string) => {
     if (expandedTasksRef.current[taskId]) {

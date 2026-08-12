@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 import asyncio
+import io
 import time
+import zipfile
 from pathlib import Path
 
 from fastapi.testclient import TestClient
@@ -61,6 +63,13 @@ class FakeAudioMerger:
             raise RuntimeError(self.fail_with)
         output_path.parent.mkdir(parents=True, exist_ok=True)
         output_path.write_bytes(b"complete-mp3")
+
+
+class OrderedAudioMerger(FakeAudioMerger):
+    async def merge(self, input_paths: list[Path], output_path: Path) -> None:
+        self.calls.append([path.name for path in input_paths])
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"|".join(path.read_bytes() for path in input_paths))
 
 
 def make_client() -> tuple[TestClient, FakeProvider]:
@@ -420,6 +429,197 @@ def test_failed_task_retries_only_unfinished_reading_segments(tmp_path: Path) ->
         assert completed["progress"] == 100
         assert completed["segments"][0]["attempts"] == 1
         assert completed["segments"][1]["attempts"] == 2
+
+
+def test_archive_completed_moves_only_ready_tasks_to_history(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    merger = FakeAudioMerger()
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        ready = client.post(
+            "/api/tasks",
+            json={
+                "title": "可归档任务",
+                "text": "完整音频已经就绪。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        wait_for_full_audio(client, ready["id"])
+        provider.fail_text = "失败"
+        failed = client.post(
+            "/api/tasks",
+            json={
+                "title": "仍需处理",
+                "text": "这里会失败。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        wait_for_task(client, failed["id"], {"failed"})
+
+        response = client.post("/api/tasks/archive-completed")
+
+        assert response.status_code == 200
+        assert response.json() == {"archived_count": 1}
+        assert [task["id"] for task in client.get("/api/tasks").json()] == [failed["id"]]
+        history = client.get("/api/tasks?archived=true").json()
+        assert [task["id"] for task in history] == [ready["id"]]
+        assert history[0]["archived_at"] is not None
+
+
+def test_batch_download_returns_all_complete_audio_with_unique_names(
+    tmp_path: Path,
+) -> None:
+    merger = FakeAudioMerger()
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        task_ids = []
+        for text in ["第一份完整音频。", "第二份完整音频。"]:
+            created = client.post(
+                "/api/tasks",
+                json={
+                    "title": "同名文档",
+                    "text": text,
+                    "voice": "zh-CN-XiaoxiaoNeural",
+                },
+            ).json()
+            task_ids.append(created["id"])
+            wait_for_full_audio(client, created["id"])
+
+        response = client.post(
+            "/api/outputs/batch-download", json={"task_ids": task_ids}
+        )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "application/zip"
+        with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
+            assert archive.namelist() == ["同名文档.mp3", "同名文档 (2).mp3"]
+            assert [archive.read(name) for name in archive.namelist()] == [
+                b"complete-mp3",
+                b"complete-mp3",
+            ]
+        assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_batch_download_rejects_duplicate_or_missing_tasks_without_partial_zip(
+    tmp_path: Path,
+) -> None:
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=FakeAudioMerger(),
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "唯一成品",
+                "text": "这条完整音频已经就绪。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        wait_for_full_audio(client, created["id"])
+
+        duplicate = client.post(
+            "/api/outputs/batch-download",
+            json={"task_ids": [created["id"], created["id"]]},
+        )
+        missing = client.post(
+            "/api/outputs/batch-download",
+            json={"task_ids": [created["id"], "missing-task"]},
+        )
+
+        assert duplicate.status_code == 422
+        assert missing.status_code == 404
+        assert missing.headers["content-type"].startswith("application/json")
+        assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_merge_outputs_follows_selected_task_order_and_keeps_sources(
+    tmp_path: Path,
+) -> None:
+    merger = OrderedAudioMerger()
+    output_root = tmp_path / "audio"
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=output_root,
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        task_ids = []
+        for title in ["第一章", "第二章"]:
+            created = client.post(
+                "/api/tasks",
+                json={
+                    "title": title,
+                    "text": f"{title}的内容。",
+                    "voice": "zh-CN-XiaoxiaoNeural",
+                },
+            ).json()
+            task_ids.append(created["id"])
+            wait_for_full_audio(client, created["id"])
+        first_path = output_root / task_ids[0] / "complete.mp3"
+        second_path = output_root / task_ids[1] / "complete.mp3"
+        first_path.write_bytes(b"first")
+        second_path.write_bytes(b"second")
+
+        response = client.post(
+            "/api/outputs/merge",
+            json={"task_ids": [task_ids[1], task_ids[0]], "title": "章节合集"},
+        )
+
+        assert response.status_code == 200
+        assert response.headers["content-type"] == "audio/mpeg"
+        assert response.content == b"second|first"
+        assert first_path.read_bytes() == b"first"
+        assert second_path.read_bytes() == b"second"
+        assert list((tmp_path / "tmp").iterdir()) == []
+
+
+def test_merge_outputs_rejects_unready_task_without_leaving_temporary_files(
+    tmp_path: Path,
+) -> None:
+    provider = FakeProvider()
+    provider.delay = 0.2
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=FakeAudioMerger(),
+    )
+
+    with TestClient(app) as client:
+        first = client.post(
+            "/api/tasks",
+            json={"title": "等待一", "text": "还在生成。", "voice": "zh-CN-XiaoxiaoNeural"},
+        ).json()
+        second = client.post(
+            "/api/tasks",
+            json={"title": "等待二", "text": "仍在生成。", "voice": "zh-CN-XiaoxiaoNeural"},
+        ).json()
+
+        response = client.post(
+            "/api/outputs/merge",
+            json={"task_ids": [first["id"], second["id"]], "title": "未完成合集"},
+        )
+
+        assert response.status_code == 409
+        assert list((tmp_path / "tmp").iterdir()) == []
 
 
 def test_queued_task_can_be_cancelled_before_provider_call(tmp_path: Path) -> None:

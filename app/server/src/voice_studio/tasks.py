@@ -41,6 +41,13 @@ class WorkItem:
     kind: WorkKind
 
 
+@dataclass(frozen=True)
+class CompleteAudioSource:
+    task_id: str
+    title: str
+    path: Path
+
+
 class TaskNotFoundError(LookupError):
     pass
 
@@ -71,6 +78,7 @@ class TaskRepository:
                     merge_status TEXT NOT NULL DEFAULT 'pending',
                     merge_error TEXT,
                     full_audio_path TEXT,
+                    archived_at TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -99,6 +107,11 @@ class TaskRepository:
                 connection.execute("ALTER TABLE tasks ADD COLUMN merge_error TEXT")
             if "full_audio_path" not in task_columns:
                 connection.execute("ALTER TABLE tasks ADD COLUMN full_audio_path TEXT")
+            if "archived_at" not in task_columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN archived_at TEXT")
+            connection.execute(
+                "CREATE INDEX IF NOT EXISTS tasks_archived_at_idx ON tasks(archived_at)"
+            )
 
     def create(self, request: TaskCreate) -> TaskDetail:
         task_id = uuid4().hex
@@ -133,12 +146,65 @@ class TaskRepository:
             )
         return self.get(task_id)
 
-    def list_tasks(self) -> List[TaskSummary]:
+    def list_tasks(self, archived: bool = False) -> List[TaskSummary]:
+        archive_filter = "archived_at IS NOT NULL" if archived else "archived_at IS NULL"
         with self._connect() as connection:
             rows = connection.execute(
-                "SELECT * FROM tasks ORDER BY updated_at DESC, created_at DESC"
+                f"""
+                SELECT * FROM tasks
+                WHERE {archive_filter}
+                ORDER BY updated_at DESC, created_at DESC
+                """
             ).fetchall()
             return [self._summary(connection, row) for row in rows]
+
+    def archive_completed(self) -> int:
+        now = _now()
+        with self._connect() as connection:
+            result = connection.execute(
+                """
+                UPDATE tasks
+                SET archived_at = ?, updated_at = ?
+                WHERE archived_at IS NULL
+                  AND status = 'completed'
+                  AND merge_status = 'ready'
+                  AND full_audio_path IS NOT NULL
+                """,
+                (now, now),
+            )
+            return result.rowcount
+
+    def complete_audio_sources(
+        self, task_ids: List[str]
+    ) -> List[CompleteAudioSource]:
+        sources: List[CompleteAudioSource] = []
+        with self._connect() as connection:
+            for task_id in task_ids:
+                row = connection.execute(
+                    """
+                    SELECT id, title, status, merge_status, full_audio_path
+                    FROM tasks WHERE id = ?
+                    """,
+                    (task_id,),
+                ).fetchone()
+                if row is None:
+                    raise TaskNotFoundError(task_id)
+                if (
+                    row["status"] != "completed"
+                    or row["merge_status"] != "ready"
+                    or not row["full_audio_path"]
+                ):
+                    raise InvalidTaskStateError(
+                        "所选任务中存在完整音频尚未就绪的项目。"
+                    )
+                sources.append(
+                    CompleteAudioSource(
+                        task_id=str(row["id"]),
+                        title=str(row["title"]),
+                        path=Path(str(row["full_audio_path"])),
+                    )
+                )
+        return sources
 
     def get(self, task_id: str) -> TaskDetail:
         with self._connect() as connection:
@@ -403,6 +469,9 @@ class TaskRepository:
             merge_status=MERGE_STATUS_ADAPTER.validate_python(row["merge_status"]),
             merge_error=(
                 str(row["merge_error"]) if row["merge_error"] is not None else None
+            ),
+            archived_at=(
+                str(row["archived_at"]) if row["archived_at"] is not None else None
             ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),

@@ -9,9 +9,19 @@ from typing import Optional
 from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
+from starlette.background import BackgroundTask
 
-from .audio_merger import AudioMerger, FfmpegAudioMerger
-from .models import SynthesisRequest, TaskCreate, TaskDetail, TaskSummary, Voice
+from .audio_merger import AudioMergeError, AudioMerger, FfmpegAudioMerger
+from .models import (
+    BatchOutputRequest,
+    MergeOutputsRequest,
+    SynthesisRequest,
+    TaskCreate,
+    TaskDetail,
+    TaskSummary,
+    Voice,
+)
+from .output_manager import OutputManager, OutputSourceNotFoundError, safe_filename
 from .provider import EdgeTtsProvider, ProviderError, TtsProvider
 from .tasks import InvalidTaskStateError, TaskManager, TaskNotFoundError, TaskRepository
 
@@ -28,21 +38,24 @@ def create_app(
 ) -> FastAPI:
     active_provider = provider or EdgeTtsProvider()
     repository = TaskRepository(database_path)
+    active_audio_merger = audio_merger or FfmpegAudioMerger()
+    output_manager = OutputManager(output_root.parent / "tmp", active_audio_merger)
     task_manager = TaskManager(
         repository,
         active_provider,
-        audio_merger or FfmpegAudioMerger(),
+        active_audio_merger,
         output_root,
         segment_timeout_seconds,
     )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+        output_manager.initialize()
         await task_manager.start()
         yield
         await task_manager.stop()
 
-    app = FastAPI(title="声笺本地服务", version="0.4.0", lifespan=lifespan)
+    app = FastAPI(title="声笺本地服务", version="0.5.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -61,6 +74,18 @@ def create_app(
         _request: Request, error: InvalidTaskStateError
     ) -> JSONResponse:
         return JSONResponse(status_code=409, content={"detail": str(error)})
+
+    @app.exception_handler(OutputSourceNotFoundError)
+    async def output_source_not_found(
+        _request: Request, error: OutputSourceNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": str(error)})
+
+    @app.exception_handler(AudioMergeError)
+    async def audio_merge_failed(
+        _request: Request, error: AudioMergeError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=502, content={"detail": str(error)})
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -101,8 +126,36 @@ def create_app(
         return await task_manager.create(request)
 
     @app.get("/api/tasks", response_model=list[TaskSummary])
-    async def tasks() -> list[TaskSummary]:
-        return repository.list_tasks()
+    async def tasks(archived: bool = False) -> list[TaskSummary]:
+        return repository.list_tasks(archived)
+
+    @app.post("/api/tasks/archive-completed")
+    async def archive_completed_tasks() -> dict[str, int]:
+        return {"archived_count": repository.archive_completed()}
+
+    @app.post("/api/outputs/batch-download")
+    async def batch_download(request: BatchOutputRequest) -> FileResponse:
+        artifact = output_manager.create_batch_archive(
+            repository.complete_audio_sources(request.task_ids)
+        )
+        return FileResponse(
+            artifact.path,
+            media_type=artifact.media_type,
+            filename=artifact.filename,
+            background=BackgroundTask(artifact.cleanup),
+        )
+
+    @app.post("/api/outputs/merge")
+    async def merge_outputs(request: MergeOutputsRequest) -> FileResponse:
+        artifact = await output_manager.merge_complete_audio(
+            repository.complete_audio_sources(request.task_ids), request.title
+        )
+        return FileResponse(
+            artifact.path,
+            media_type=artifact.media_type,
+            filename=artifact.filename,
+            background=BackgroundTask(artifact.cleanup),
+        )
 
     @app.get("/api/tasks/{task_id}", response_model=TaskDetail)
     async def task(task_id: str) -> TaskDetail:
@@ -171,5 +224,4 @@ async def _synthesize(provider: TtsProvider, request: SynthesisRequest) -> bytes
 
 
 def _safe_filename(title: str) -> str:
-    cleaned = "".join(character for character in title if character not in '/\\:*?"<>|')
-    return cleaned.strip() or "声笺-完整音频"
+    return safe_filename(title, "声笺-完整音频")

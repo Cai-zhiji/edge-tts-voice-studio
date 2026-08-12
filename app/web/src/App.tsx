@@ -1,8 +1,10 @@
 import { ChangeEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AudioLines,
+  Archive,
   Check,
   ChevronDown,
+  Download,
   FileAudio,
   LoaderCircle,
   Play,
@@ -14,17 +16,22 @@ import {
 } from "lucide-react";
 
 import {
+  archiveCompletedTasks,
   checkHealth,
   createAudio,
   createTask,
+  downloadBatch,
   getVoices,
   type SynthesisSettings,
   type Voice,
 } from "./api";
+import { saveArtifact } from "./downloads";
+import { HistoryWorkspace } from "./HistoryWorkspace";
 import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
 
 type Action = "idle" | "preview" | "synthesize";
+type ActiveView = "workspace" | "history";
 type DraftDocument = { id: string; title: string; text: string };
 type Preset = Pick<SynthesisSettings, "voice" | "rate" | "pitch" | "volume">;
 
@@ -58,7 +65,11 @@ export default function App() {
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
-  const taskHistory = useTaskHistory();
+  const [activeView, setActiveView] = useState<ActiveView>("workspace");
+  const [taskFeedback, setTaskFeedback] = useState("");
+  const [taskError, setTaskError] = useState("");
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const taskHistory = useTaskHistory({ enabled: activeView === "workspace" });
 
   const activeDocument = documents.find((item) => item.id === activeDocumentId) ?? documents[0];
   const readyDocuments = documents.filter((item) => item.text.trim());
@@ -191,6 +202,40 @@ export default function App() {
     }
   };
 
+  const archiveCompleted = async () => {
+    setTaskFeedback("");
+    setTaskError("");
+    try {
+      const count = await archiveCompletedTasks();
+      setTaskFeedback(count ? `已将 ${count} 个任务移入历史任务。` : "没有可移入历史的任务。");
+      await taskHistory.refresh();
+    } catch (reason) {
+      setTaskError(messageFrom(reason));
+    }
+  };
+
+  useEffect(() => {
+    const available = new Set(taskHistory.tasks.map((task) => task.id));
+    setSelectedTaskIds((current) => current.filter((taskId) => available.has(taskId)));
+  }, [taskHistory.tasks]);
+
+  const selectTask = (taskId: string, selected: boolean) => {
+    setSelectedTaskIds((current) => selected
+      ? current.includes(taskId) ? current : [...current, taskId]
+      : current.filter((item) => item !== taskId));
+  };
+
+  const downloadSelected = async () => {
+    setTaskFeedback("");
+    setTaskError("");
+    try {
+      saveArtifact(await downloadBatch(selectedTaskIds));
+      setTaskFeedback(`已准备 ${selectedTaskIds.length} 条完整音频的 ZIP。`);
+    } catch (reason) {
+      setTaskError(messageFrom(reason));
+    }
+  };
+
   return (
     <div className="app-page">
       <header className="topbar">
@@ -198,10 +243,15 @@ export default function App() {
           <span className="brand-icon"><AudioLines size={20} aria-hidden="true" /></span>
           <span>声笺</span>
         </a>
+        <nav className="view-switcher" aria-label="主要视图">
+          <button className={activeView === "workspace" ? "active" : ""} type="button" onClick={() => setActiveView("workspace")}>工作台</button>
+          <button className={activeView === "history" ? "active" : ""} type="button" onClick={() => setActiveView("history")}>历史任务</button>
+        </nav>
         <ServiceStatus ready={serviceReady} />
       </header>
 
       <main className="main" id="main-content">
+        {activeView === "workspace" ? <>
         <section className="intro" aria-labelledby="page-title">
           <div>
             <p className="eyebrow">本地文字转语音</p>
@@ -329,7 +379,18 @@ export default function App() {
           onRefresh={taskHistory.refresh}
           onToggle={taskHistory.toggle}
           onAction={taskHistory.runAction}
+          selectedTaskIds={selectedTaskIds}
+          onSelectionChange={selectTask}
+          headerActions={<>
+            <button className="button button-secondary" type="button" disabled={!selectedTaskIds.length} onClick={() => void downloadSelected()}><Download size={17} />批量下载（{selectedTaskIds.length}）</button>
+            <button className="button button-secondary" type="button" onClick={() => void archiveCompleted()}><Archive size={17} />清除已完成</button>
+          </>}
         />
+        {taskError && <div className="message message-error page-message" role="alert">{taskError}</div>}
+        {taskFeedback && <div className="message message-success page-message" role="status"><Check size={17} />{taskFeedback}</div>}
+        </> : (
+          <HistoryWorkspace />
+        )}
       </main>
     </div>
   );

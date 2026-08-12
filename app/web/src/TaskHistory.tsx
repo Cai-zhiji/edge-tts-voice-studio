@@ -1,3 +1,4 @@
+import { type ReactNode } from "react";
 import { Download, ListMusic, RotateCcw, Trash2 } from "lucide-react";
 
 import { fullAudioUrl, segmentAudioUrl, type TaskDetail, type TaskStatus, type TaskSummary } from "./api";
@@ -10,6 +11,13 @@ export function TaskHistory({
   onRefresh,
   onToggle,
   onAction,
+  title = "合成任务",
+  subtitle = "按顺序生成，可取消和续跑",
+  emptyLabel = "还没有合成任务。",
+  headerActions,
+  selectedTaskIds = [],
+  onSelectionChange,
+  confirmDelete = false,
 }: {
   tasks: TaskSummary[];
   error: string;
@@ -17,20 +25,41 @@ export function TaskHistory({
   onRefresh: () => Promise<void>;
   onToggle: (taskId: string) => Promise<void>;
   onAction: (taskId: string, operation: TaskOperation) => Promise<void>;
+  title?: string;
+  subtitle?: string;
+  emptyLabel?: string;
+  headerActions?: ReactNode;
+  selectedTaskIds?: string[];
+  onSelectionChange?: (taskId: string, selected: boolean) => void;
+  confirmDelete?: boolean;
 }) {
   return (
     <section className="panel history-panel" aria-labelledby="history-title">
       <header className="panel-head">
         <div className="panel-title">
           <span className="step-number">03</span>
-          <div><h2 id="history-title">合成任务</h2><p>按顺序生成，可取消和续跑</p></div>
+          <div><h2 id="history-title">{title}</h2><p>{subtitle}</p></div>
         </div>
-        <button className="button button-secondary" type="button" onClick={() => void onRefresh()}><RotateCcw size={17} />刷新</button>
+        <div className="panel-actions">
+          {headerActions}
+          <button className="button button-secondary" type="button" onClick={() => void onRefresh()}><RotateCcw size={17} />刷新</button>
+        </div>
       </header>
       {error && <div className="message message-error history-message" role="alert">{error}</div>}
-      {!tasks.length && !error && <div className="empty-history"><ListMusic size={24} /><p>还没有合成任务。</p></div>}
+      {!tasks.length && !error && <div className="empty-history"><ListMusic size={24} /><p>{emptyLabel}</p></div>}
       <div className="task-list">
-        {tasks.map((task) => <TaskCard key={task.id} task={task} detail={expandedTasks[task.id]} onToggle={onToggle} onAction={onAction} />)}
+        {tasks.map((task) => (
+          <TaskCard
+            key={task.id}
+            task={task}
+            detail={expandedTasks[task.id]}
+            selected={selectedTaskIds.includes(task.id)}
+            onSelectionChange={onSelectionChange}
+            onToggle={onToggle}
+            onAction={onAction}
+            confirmDelete={confirmDelete}
+          />
+        ))}
       </div>
     </section>
   );
@@ -39,19 +68,40 @@ export function TaskHistory({
 function TaskCard({
   task,
   detail,
+  selected,
+  onSelectionChange,
   onToggle,
   onAction,
+  confirmDelete,
 }: {
   task: TaskSummary;
   detail?: TaskDetail;
+  selected: boolean;
+  onSelectionChange?: (taskId: string, selected: boolean) => void;
   onToggle: (taskId: string) => Promise<void>;
   onAction: (taskId: string, operation: TaskOperation) => Promise<void>;
+  confirmDelete: boolean;
 }) {
   const active = task.status === "queued" || task.status === "running";
+  const selectable = task.status === "completed" && task.merge_status === "ready";
+  const remove = () => {
+    if (confirmDelete && !window.confirm(`永久删除“${task.title}”及其本地音频？此操作不可恢复。`)) return;
+    void onAction(task.id, "delete");
+  };
   return (
-    <article className="task-card">
+    <article className={`task-card${selected ? " task-card-selected" : ""}`}>
       <div className="task-card-head">
-        <div><h3>{task.title}</h3><p>{task.completed_segments} / {task.total_segments} 个朗读段</p></div>
+        <div className="task-title-group">
+          {selectable && onSelectionChange && (
+            <input
+              type="checkbox"
+              aria-label={`选择 ${task.title}`}
+              checked={selected}
+              onChange={(event) => onSelectionChange(task.id, event.target.checked)}
+            />
+          )}
+          <div><h3>{task.title}</h3><p>{task.completed_segments} / {task.total_segments} 个朗读段</p></div>
+        </div>
         <span className={`status-pill status-${task.status}`}>{statusLabel(task.status)}</span>
       </div>
       <progress max="100" value={task.progress} aria-label={`${task.title}进度`}>{task.progress}%</progress>
@@ -81,7 +131,7 @@ function TaskCard({
         {task.status === "completed" && task.merge_status === "pending" && (
           <button type="button" onClick={() => void onAction(task.id, "merge")}><Download size={15} />生成完整 MP3</button>
         )}
-        {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={() => void onAction(task.id, "delete")}><Trash2 size={15} />删除</button>}
+        {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={remove}><Trash2 size={15} />删除</button>}
       </div>
       {detail && (
         <ol className="segment-list">

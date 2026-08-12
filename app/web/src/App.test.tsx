@@ -44,6 +44,7 @@ function taskResponse(body: Record<string, unknown>) {
     error: null,
     merge_status: "pending",
     merge_error: null,
+    archived_at: null,
     created_at: "2026-08-12T08:00:00+00:00",
     updated_at: "2026-08-12T08:00:00+00:00",
     segments: [{ position: 1, text: body.text, status: "queued", attempts: 0, error: null, audio_ready: false }],
@@ -269,7 +270,7 @@ describe("方案一基础用户流程", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByText("历史任务")).toBeInTheDocument();
+    expect(await screen.findByRole("heading", { name: "历史任务", level: 3 })).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: /重新生成/ }));
 
     expect(vi.mocked(fetch).mock.calls.some(([url, init]) => (
@@ -354,6 +355,180 @@ describe("方案一基础用户流程", () => {
 
     expect(await screen.findByText(/正在合并完整音频/)).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
+  });
+
+  it("清除已完成后可以在历史任务视图继续查看", async () => {
+    const completedTask = {
+      ...taskResponse({ title: "待归档文档", text: "已经生成。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "archive-task",
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+    };
+    let archived = false;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks/archive-completed" && init?.method === "POST") {
+        archived = true;
+        return jsonResponse({ archived_count: 1 });
+      }
+      if (url === "/api/tasks?archived=true") {
+        return jsonResponse(archived ? [{ ...completedTask, archived_at: "2026-08-12T09:00:00+00:00" }] : []);
+      }
+      if (url === "/api/tasks") return jsonResponse(archived ? [] : [completedTask]);
+      return jsonResponse(completedTask);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("待归档文档")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "清除已完成" }));
+    expect(await screen.findByText("已将 1 个任务移入历史任务。")).toBeInTheDocument();
+    expect(screen.queryByText("待归档文档")).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    expect(await screen.findByText("待归档文档")).toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "历史任务" })).toBeInTheDocument();
+  });
+
+  it("可以选择多个完整音频并批量下载 ZIP", async () => {
+    const tasks = ["甲文", "乙文"].map((title, index) => ({
+      ...taskResponse({ title, text: `${title}内容。`, voice: "zh-CN-XiaoxiaoNeural" }),
+      id: `ready-${index + 1}`,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+    }));
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse(tasks);
+      if (url === "/api/outputs/batch-download" && init?.method === "POST") {
+        return new Response(new Blob(["zip-data"], { type: "application/zip" }), {
+          headers: {
+            "Content-Type": "application/zip",
+            "Content-Disposition": "attachment; filename=voice-studio-audio.zip",
+          },
+        });
+      }
+      return jsonResponse({});
+    });
+    const click = vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(await screen.findByRole("checkbox", { name: "选择 甲文" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 乙文" }));
+    await user.click(screen.getByRole("button", { name: "批量下载（2）" }));
+
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/outputs/batch-download");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({ task_ids: ["ready-1", "ready-2"] });
+    expect(click).toHaveBeenCalledOnce();
+  });
+
+  it("历史任务可以调整音频顺序后合并下载", async () => {
+    const archivedTasks = ["第一条", "第二条"].map((title, index) => ({
+      ...taskResponse({ title, text: `${title}内容。`, voice: "zh-CN-XiaoxiaoNeural" }),
+      id: `archived-${index + 1}`,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+      archived_at: "2026-08-12T09:00:00+00:00",
+    }));
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse([]);
+      if (url === "/api/tasks?archived=true") return jsonResponse(archivedTasks);
+      if (url === "/api/outputs/merge" && init?.method === "POST") {
+        return new Response(new Blob(["merged"], { type: "audio/mpeg" }), {
+          headers: { "Content-Type": "audio/mpeg", "Content-Disposition": "attachment; filename=merged.mp3" },
+        });
+      }
+      return jsonResponse({});
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    await user.click(await screen.findByRole("checkbox", { name: "选择 第一条" }));
+    await user.click(screen.getByRole("checkbox", { name: "选择 第二条" }));
+    await user.click(screen.getByRole("button", { name: "上移 第二条" }));
+    await user.clear(screen.getByLabelText("合并音频标题"));
+    await user.type(screen.getByLabelText("合并音频标题"), "课程合集");
+    await user.click(screen.getByRole("button", { name: "合并并下载" }));
+
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/outputs/merge");
+    expect(JSON.parse(String(call?.[1]?.body))).toEqual({
+      task_ids: ["archived-2", "archived-1"],
+      title: "课程合集",
+    });
+  });
+
+  it("没有活动任务时停止轮询", async () => {
+    const completedTask = {
+      ...taskResponse({ title: "静止任务", text: "已经完成。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "idle-completed-task",
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+    };
+    let taskListCalls = 0;
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") {
+        taskListCalls += 1;
+        return jsonResponse([completedTask]);
+      }
+      return jsonResponse(completedTask);
+    });
+    render(<App />);
+
+    expect(await screen.findByText("静止任务")).toBeInTheDocument();
+    await new Promise((resolve) => setTimeout(resolve, 1_200));
+
+    expect(taskListCalls).toBe(1);
+  });
+
+  it("历史任务永久删除前需要确认", async () => {
+    const archivedTask = {
+      ...taskResponse({ title: "待删除历史", text: "历史内容。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "archived-delete",
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+      archived_at: "2026-08-12T09:00:00+00:00",
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse([]);
+      if (url === "/api/tasks?archived=true") return jsonResponse([archivedTask]);
+      if (url === "/api/tasks/archived-delete" && init?.method === "DELETE") return new Response(null, { status: 204 });
+      return jsonResponse(archivedTask);
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(false);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    expect(await screen.findByText("待删除历史")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "删除" }));
+    expect(confirm).toHaveBeenCalledWith("永久删除“待删除历史”及其本地音频？此操作不可恢复。");
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url) === "/api/tasks/archived-delete" && init?.method === "DELETE")).toBe(false);
   });
 
   it("展开的朗读段会随任务轮询更新", async () => {
