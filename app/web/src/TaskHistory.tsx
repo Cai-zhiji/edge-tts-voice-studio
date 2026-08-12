@@ -101,6 +101,18 @@ function TaskCard({
     if (confirmDelete && !window.confirm(`永久删除“${task.title}”及其本地音频？此操作不可恢复。`)) return;
     void onAction(task.id, "delete");
   };
+  const issues = <TaskIssues task={task} />;
+  const actions = (
+    <TaskActions
+      task={task}
+      detail={detail}
+      active={active}
+      compact={compact}
+      onToggle={onToggle}
+      onAction={onAction}
+      onRemove={remove}
+    />
+  );
   if (compact) {
     return (
       <article className={`task-card compact-task-card${selected ? " task-card-selected" : ""}`}>
@@ -111,15 +123,9 @@ function TaskCard({
           <div className="compact-task-file"><span><FileAudio size={16} /></span><div><h3>{task.title}</h3><p>{task.completed_segments} / {task.total_segments} 个朗读段 · {remainingLabel(task)}</p></div></div>
           <span className={`status-pill status-${task.status}`}>{statusLabel(task.status)}</span>
           <time>{formatTime(task.updated_at)}</time>
-          <div className="compact-task-actions">
-            {task.merge_status === "ready" && <a href={fullAudioUrl(task.id)} download aria-label={`下载 ${task.title}`}><Download size={15} /></a>}
-            <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
-            {task.status === "completed" && <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={14} />重新生成</button>}
-            {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={remove}><Trash2 size={14} />删除</button>}
-          </div>
+          {actions}
         </div>
-        {task.error && <p className="task-error">{task.error}</p>}
-        {task.merge_error && <p className="task-error">{task.merge_error}</p>}
+        {issues}
         {detail && <SegmentList taskId={task.id} detail={detail} />}
       </article>
     );
@@ -142,8 +148,7 @@ function TaskCard({
       </div>
       <progress max="100" value={task.progress} aria-label={`${task.title}进度`}>{task.progress}%</progress>
       <div className="task-meta"><span>{task.progress}% · {remainingLabel(task)}</span><time>{formatTime(task.updated_at)}</time></div>
-      {task.error && <p className="task-error">{task.error}</p>}
-      {task.merge_error && <p className="task-error">{task.merge_error}</p>}
+      {issues}
       {task.merge_status === "ready" && (
         <div className="full-audio-ready">
           <span>完整音频已就绪</span>
@@ -152,25 +157,60 @@ function TaskCard({
           </a>
         </div>
       )}
-      <div className="task-actions">
-        <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
-        {active && <button type="button" onClick={() => void onAction(task.id, "cancel")}>取消</button>}
-        {(task.status === "failed" || task.status === "cancelled") && (
-          <button type="button" onClick={() => void onAction(task.id, "retry")}><RotateCcw size={15} />重试</button>
-        )}
-        {task.status === "completed" && (
-          <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={15} />重新生成</button>
-        )}
-        {task.status === "completed" && task.merge_status === "failed" && (
-          <button type="button" onClick={() => void onAction(task.id, "merge")}><RotateCcw size={15} />重新合并</button>
-        )}
-        {task.status === "completed" && task.merge_status === "pending" && (
-          <button type="button" onClick={() => void onAction(task.id, "merge")}><Download size={15} />生成完整 MP3</button>
-        )}
-        {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={remove}><Trash2 size={15} />删除</button>}
-      </div>
+      {actions}
       {detail && <SegmentList taskId={task.id} detail={detail} />}
     </article>
+  );
+}
+
+function TaskIssues({ task }: { task: TaskSummary }) {
+  return <>
+    {task.error && <p className="task-error">{task.error}</p>}
+    {task.merge_error && <p className="task-error">{task.merge_error}</p>}
+  </>;
+}
+
+function TaskActions({
+  task,
+  detail,
+  active,
+  compact,
+  onToggle,
+  onAction,
+  onRemove,
+}: {
+  task: TaskSummary;
+  detail?: TaskDetail;
+  active: boolean;
+  compact: boolean;
+  onToggle: (taskId: string) => Promise<void>;
+  onAction: (taskId: string, operation: TaskOperation) => Promise<void>;
+  onRemove: () => void;
+}) {
+  const iconSize = compact ? 14 : 15;
+  return (
+    <div className={compact ? "compact-task-actions" : "task-actions"}>
+      {compact && task.merge_status === "ready" && (
+        <a href={fullAudioUrl(task.id)} download aria-label={`下载 ${task.title}`}><Download size={15} /></a>
+      )}
+      <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
+      {active && <button type="button" onClick={() => void onAction(task.id, "cancel")}>取消</button>}
+      {(task.status === "failed" || task.status === "cancelled") && (
+        <button type="button" onClick={() => void onAction(task.id, "retry")}><RotateCcw size={iconSize} />重试</button>
+      )}
+      {task.status === "completed" && (
+        <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={iconSize} />重新生成</button>
+      )}
+      {task.status === "completed" && task.merge_status === "failed" && (
+        <button type="button" onClick={() => void onAction(task.id, "merge")}><RotateCcw size={iconSize} />重新合并</button>
+      )}
+      {task.status === "completed" && task.merge_status === "pending" && (
+        <button type="button" onClick={() => void onAction(task.id, "merge")}><Download size={iconSize} />生成完整 MP3</button>
+      )}
+      {!active && task.merge_status !== "merging" && (
+        <button type="button" className="danger-action" onClick={onRemove}><Trash2 size={iconSize} />删除</button>
+      )}
+    </div>
   );
 }
 

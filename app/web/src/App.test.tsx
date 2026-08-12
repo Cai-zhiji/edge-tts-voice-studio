@@ -614,6 +614,35 @@ describe("方案一基础用户流程", () => {
     expect(screen.getByText("已删除 2 个历史任务。")).toBeInTheDocument();
   });
 
+  it("历史任务全选不受音频处理数量上限影响", async () => {
+    const archivedTasks = Array.from({ length: 51 }, (_, index) => ({
+      ...taskResponse({ title: `历史任务 ${index + 1}`, text: "历史内容。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: `select-all-${index + 1}`,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+      archived_at: "2026-08-12T09:00:00+00:00",
+    }));
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse([]);
+      if (url === "/api/tasks?archived=true") return jsonResponse(archivedTasks);
+      return jsonResponse({});
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    expect(await screen.findByText("历史任务 51")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "全选" }));
+
+    expect(screen.getByRole("button", { name: "批量删除（51）" })).toBeEnabled();
+    expect(document.querySelector(".selection-count")).toHaveTextContent("已选择 50 条完整音频");
+  });
+
   it("展开的朗读段会随任务轮询更新", async () => {
     let taskPolls = 0;
     const running = {

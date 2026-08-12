@@ -8,6 +8,7 @@ import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
 
 type OutputAction = "idle" | "download" | "merge" | "delete";
+const MAX_OUTPUT_SELECTION = 50;
 
 const filenameCollator = new Intl.Collator("zh-CN", {
   numeric: true,
@@ -16,53 +17,68 @@ const filenameCollator = new Intl.Collator("zh-CN", {
 
 export function HistoryWorkspace() {
   const history = useTaskHistory({ archived: true });
-  const [selectedIds, setSelectedIds] = useState<string[]>([]);
+  const [selectedTaskIds, setSelectedTaskIds] = useState<string[]>([]);
+  const [outputOrder, setOutputOrder] = useState<string[]>([]);
   const [title, setTitle] = useState("合并音频");
   const [action, setAction] = useState<OutputAction>("idle");
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
 
   const availableIds = useMemo(() => new Set(history.tasks.map((task) => task.id)), [history.tasks]);
-  const allIds = history.tasks
+  const selectableTaskIds = history.tasks
     .filter((task) => task.status !== "queued" && task.status !== "running" && task.merge_status !== "merging")
-    .slice(0, 50)
     .map((task) => task.id);
-  const readyIds = history.tasks
-    .filter((task) => task.status === "completed" && task.merge_status === "ready")
-    .slice(0, 50)
-    .map((task) => task.id);
+  const readyIdSet = useMemo(() => new Set(
+    history.tasks
+      .filter((task) => task.status === "completed" && task.merge_status === "ready")
+      .map((task) => task.id)
+  ), [history.tasks]);
   useEffect(() => {
-    setSelectedIds((current) => current.filter((taskId) => availableIds.has(taskId)));
-  }, [availableIds]);
+    setSelectedTaskIds((current) => current.filter((taskId) => availableIds.has(taskId)));
+    setOutputOrder((current) => current.filter((taskId) => availableIds.has(taskId) && readyIdSet.has(taskId)));
+  }, [availableIds, readyIdSet]);
 
-  const readyIdSet = new Set(readyIds);
-  const selectedTasks = selectedIds.flatMap((taskId) => {
-    if (!readyIdSet.has(taskId)) return [];
+  const selectedTasks = outputOrder.flatMap((taskId) => {
     const task = history.tasks.find((item) => item.id === taskId);
     return task ? [task] : [];
   });
-  const outputIds = selectedTasks.map((task) => task.id);
+  const allSelected = selectableTaskIds.length > 0
+    && selectableTaskIds.every((taskId) => selectedTaskIds.includes(taskId));
 
   const select = (taskId: string, selected: boolean) => {
-    setSelectedIds((current) => selected
-      ? current.includes(taskId) || current.length >= 50 ? current : [...current, taskId]
+    setSelectedTaskIds((current) => selected
+      ? current.includes(taskId) ? current : [...current, taskId]
       : current.filter((item) => item !== taskId));
+    setOutputOrder((current) => {
+      if (!selected || !readyIdSet.has(taskId)) return current.filter((item) => item !== taskId);
+      if (current.includes(taskId) || current.length >= MAX_OUTPUT_SELECTION) return current;
+      return [...current, taskId];
+    });
+  };
+
+  const toggleAll = () => {
+    if (allSelected) {
+      setSelectedTaskIds([]);
+      setOutputOrder([]);
+      return;
+    }
+    setSelectedTaskIds(selectableTaskIds);
+    setOutputOrder(selectableTaskIds.filter((taskId) => readyIdSet.has(taskId)).slice(0, MAX_OUTPUT_SELECTION));
   };
 
   const move = (index: number, offset: -1 | 1) => {
-    setSelectedIds((current) => {
+    setOutputOrder((current) => {
       const target = index + offset;
-      const outputPositions = current.flatMap((taskId, position) => readyIdSet.has(taskId) ? [position] : []);
-      if (target < 0 || target >= outputPositions.length) return current;
+      if (target < 0 || target >= current.length) return current;
       const next = [...current];
-      [next[outputPositions[index]], next[outputPositions[target]]] = [next[outputPositions[target]], next[outputPositions[index]]];
+      [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
   };
 
   const sortByFilename = () => {
     const titleById = new Map(history.tasks.map((task) => [task.id, task.title]));
-    setSelectedIds((current) => [...current].sort((firstId, secondId) => (
+    setOutputOrder((current) => [...current].sort((firstId, secondId) => (
       filenameCollator.compare(titleById.get(firstId) ?? "", titleById.get(secondId) ?? "")
     )));
   };
@@ -73,8 +89,8 @@ export function HistoryWorkspace() {
     setFeedback("");
     try {
       const artifact = nextAction === "download"
-        ? await downloadBatch(outputIds)
-        : await mergeOutputs(outputIds, title);
+        ? await downloadBatch(outputOrder)
+        : await mergeOutputs(outputOrder, title);
       saveArtifact(artifact);
       setFeedback(nextAction === "download" ? "批量下载已准备好。" : "合并音频已准备好。原始音频保持不变。");
     } catch (reason) {
@@ -85,14 +101,16 @@ export function HistoryWorkspace() {
   };
 
   const deleteSelected = async () => {
-    if (!selectedIds.length || !window.confirm(
-      `永久删除已选择的 ${selectedIds.length} 个历史任务及其本地音频？此操作不可恢复。`
+    if (!selectedTaskIds.length || !window.confirm(
+      `永久删除已选择的 ${selectedTaskIds.length} 个历史任务及其本地音频？此操作不可恢复。`
     )) return;
     setAction("delete");
     setError("");
     setFeedback("");
-    const result = await history.deleteMany(selectedIds);
-    setSelectedIds(result.failedIds);
+    const result = await history.deleteMany(selectedTaskIds);
+    const failedIdSet = new Set(result.failedIds);
+    setSelectedTaskIds(result.failedIds);
+    setOutputOrder((current) => current.filter((taskId) => failedIdSet.has(taskId)));
     if (result.deletedCount) setFeedback(`已删除 ${result.deletedCount} 个历史任务。`);
     setAction("idle");
   };
@@ -109,25 +127,25 @@ export function HistoryWorkspace() {
         onRefresh={history.refresh}
         onToggle={history.toggle}
         onAction={history.runAction}
-        headerActions={allIds.length ? <>
+        headerActions={selectableTaskIds.length ? <>
           <button
             className="button button-secondary"
             type="button"
-            onClick={() => setSelectedIds(selectedIds.length === allIds.length ? [] : allIds)}
+            onClick={toggleAll}
           >
-            {selectedIds.length === allIds.length ? "取消全选" : "全选"}
+            {allSelected ? "取消全选" : "全选"}
           </button>
           <button
             className="button button-danger"
             type="button"
-            disabled={!selectedIds.length || action !== "idle"}
+            disabled={!selectedTaskIds.length || action !== "idle"}
             onClick={() => void deleteSelected()}
           >
             {action === "delete" ? <LoaderCircle className="spin" size={17} /> : <Trash2 size={17} />}
-            批量删除（{selectedIds.length}）
+            批量删除（{selectedTaskIds.length}）
           </button>
         </> : undefined}
-        selectedTaskIds={selectedIds}
+        selectedTaskIds={selectedTaskIds}
         onSelectionChange={select}
         confirmDelete
         compact
@@ -174,7 +192,11 @@ export function HistoryWorkspace() {
             批量下载（{selectedTasks.length}）
           </button>
           {selectedTasks.length > 1 && <p className="output-help">同名文档会在 ZIP 内自动追加序号，不会相互覆盖。</p>}
-          {selectedIds.length > selectedTasks.length && <p className="output-help">所选任务中有 {selectedIds.length - selectedTasks.length} 个没有可处理的完整音频，仅用于批量删除。</p>}
+          {selectedTaskIds.length > selectedTasks.length && (
+            <p className="output-help">
+              所选任务中有 {selectedTaskIds.length - selectedTasks.length} 个未加入音频处理（尚无完整音频，或超过 {MAX_OUTPUT_SELECTION} 条处理上限），仍可批量删除。
+            </p>
+          )}
           <label className="field output-title-field">
             <span className="field-label">合并音频标题</span>
             <input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} />
