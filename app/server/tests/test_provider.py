@@ -97,3 +97,20 @@ async def test_synthesis_rejects_empty_audio_response(
         await EdgeTtsProvider().synthesize(
             SynthesisRequest(text="测试", voice="zh-CN-XiaoxiaoNeural")
         )
+
+
+@pytest.mark.asyncio
+async def test_synthesis_wraps_provider_construction_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def invalid_communicate(*_args: Any, **_kwargs: Any) -> None:
+        raise ValueError("invalid voice")
+
+    monkeypatch.setattr(
+        "voice_studio.provider.edge_tts.Communicate", invalid_communicate
+    )
+
+    with pytest.raises(ProviderError, match="在线朗读失败"):
+        await EdgeTtsProvider().synthesize(
+            SynthesisRequest(text="测试", voice="invalid-voice")
+        )

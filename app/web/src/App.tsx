@@ -1,4 +1,4 @@
-import { ChangeEvent, useEffect, useMemo, useState } from "react";
+import { ChangeEvent, useCallback, useEffect, useMemo, useState } from "react";
 import {
   AudioLines,
   Check,
@@ -33,36 +33,44 @@ export default function App() {
   const [pitch, setPitch] = useState(0);
   const [volume, setVolume] = useState(0);
   const [advancedOpen, setAdvancedOpen] = useState(false);
-  const [consent, setConsent] = useState(false);
   const [serviceReady, setServiceReady] = useState<boolean | null>(null);
   const [voicesLoading, setVoicesLoading] = useState(true);
+  const [voicesError, setVoicesError] = useState("");
   const [action, setAction] = useState<Action>("idle");
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
+
+  const loadVoices = useCallback(async () => {
+    setVoicesLoading(true);
+    setVoicesError("");
+    try {
+      const available = await getVoices();
+      setVoices(available);
+      const preferred = available.find((item) => item.short_name === "zh-CN-XiaoxiaoNeural");
+      setVoice((preferred ?? available[0])?.short_name ?? "");
+    } catch (reason) {
+      setVoices([]);
+      setVoice("");
+      setVoicesError(messageFrom(reason));
+    } finally {
+      setVoicesLoading(false);
+    }
+  }, []);
 
   useEffect(() => {
     let active = true;
     void checkHealth().then((ready) => {
       if (active) setServiceReady(ready);
     });
-    void getVoices()
-      .then((available) => {
-        if (!active) return;
-        setVoices(available);
-        const preferred = available.find((item) => item.short_name === "zh-CN-XiaoxiaoNeural");
-        setVoice((preferred ?? available[0])?.short_name ?? "");
-      })
-      .catch((reason: unknown) => {
-        if (active) setError(messageFrom(reason));
-      })
-      .finally(() => {
-        if (active) setVoicesLoading(false);
-      });
     return () => {
       active = false;
     };
   }, []);
+
+  useEffect(() => {
+    void loadVoices();
+  }, [loadVoices]);
 
   useEffect(() => () => {
     if (previewUrl) URL.revokeObjectURL(previewUrl);
@@ -76,33 +84,23 @@ export default function App() {
     volume,
   }), [text, voice, rate, pitch, volume]);
 
-  const canSubmit = Boolean(text.trim() && voice && consent && action === "idle");
+  const canSubmit = Boolean(text.trim() && voice && action === "idle");
   const estimatedSeconds = text.trim() ? Math.max(1, Math.ceil(text.length / 6)) : 0;
 
-  const runPreview = async () => {
-    setAction("preview");
+  const runAudioAction = async (mode: Exclude<Action, "idle">) => {
+    setAction(mode);
     setError("");
     setFeedback("");
     try {
-      const audio = await createAudio("preview", settings);
-      if (previewUrl) URL.revokeObjectURL(previewUrl);
-      setPreviewUrl(URL.createObjectURL(audio));
-      setFeedback("试听已准备好。声音只保留在当前页面中。");
-    } catch (reason) {
-      setError(messageFrom(reason));
-    } finally {
-      setAction("idle");
-    }
-  };
-
-  const runSynthesis = async () => {
-    setAction("synthesize");
-    setError("");
-    setFeedback("");
-    try {
-      const audio = await createAudio("synthesize", settings);
-      downloadBlob(audio, "声笺-朗读.mp3");
-      setFeedback("MP3 已生成并开始下载。");
+      const audio = await createAudio(mode, settings);
+      if (mode === "preview") {
+        if (previewUrl) URL.revokeObjectURL(previewUrl);
+        setPreviewUrl(URL.createObjectURL(audio));
+        setFeedback("试听已准备好。声音只保留在当前页面中。");
+      } else {
+        downloadBlob(audio, "声笺-朗读.mp3");
+        setFeedback("MP3 已生成并开始下载。");
+      }
     } catch (reason) {
       setError(messageFrom(reason));
     } finally {
@@ -114,6 +112,7 @@ export default function App() {
     const file = event.target.files?.[0];
     if (!file) return;
     setError("");
+    setFeedback("");
     try {
       const content = await file.text();
       setText(content.slice(0, MAX_TEXT_LENGTH));
@@ -206,6 +205,15 @@ export default function App() {
                 </span>
               </label>
 
+              {voicesError && (
+                <div className="message message-error voice-error" role="alert">
+                  <span>{voicesError}</span>
+                  <button className="inline-retry" type="button" onClick={() => void loadVoices()}>
+                    重新加载音色
+                  </button>
+                </div>
+              )}
+
               <RangeField label="语速" value={rate} unit="%" min={-50} max={50} onChange={setRate} />
 
               <button className="disclosure" onClick={() => setAdvancedOpen(!advancedOpen)} aria-expanded={advancedOpen}>
@@ -221,10 +229,7 @@ export default function App() {
                 </div>
               )}
 
-              <label className="consent">
-                <input type="checkbox" checked={consent} onChange={(event) => setConsent(event.target.checked)} />
-                <span>我知道合成时文本会发送至微软在线朗读服务；生成的音频由本机下载。</span>
-              </label>
+              <p className="privacy-note">合成时文本会发送至微软在线朗读服务；生成的音频由本机下载。</p>
             </div>
 
             {error && <div className="message message-error" role="alert">{error}</div>}
@@ -232,11 +237,11 @@ export default function App() {
             {previewUrl && <audio className="audio-preview" aria-label="试听音频" controls src={previewUrl} />}
 
             <div className="actions">
-              <button className="button button-secondary" disabled={!canSubmit} onClick={runPreview}>
+              <button className="button button-secondary" disabled={!canSubmit} onClick={() => void runAudioAction("preview")}>
                 {action === "preview" ? <LoaderCircle className="spin" size={18} /> : <Play size={18} />}
                 {action === "preview" ? "正在准备" : "试听声音"}
               </button>
-              <button className="button button-primary" disabled={!canSubmit} onClick={runSynthesis} aria-busy={action === "synthesize"}>
+              <button className="button button-primary" disabled={!canSubmit} onClick={() => void runAudioAction("synthesize")} aria-busy={action === "synthesize"}>
                 {action === "synthesize" ? <LoaderCircle className="spin" size={18} /> : <FileAudio size={18} />}
                 {action === "synthesize" ? "正在生成" : "生成 MP3"}
               </button>
@@ -268,7 +273,7 @@ function voiceLabel(voice: Voice): string {
   const gender = voice.gender === "Female" ? "女声" : voice.gender === "Male" ? "男声" : "";
   const status = voice.status === "GA" ? "" : ` · ${voice.status}`;
   const name = CHINESE_VOICE_NAMES[voice.short_name] ?? voice.friendly_name;
-  return `${name}${gender ? ` · ${gender}` : ""}${status}`;
+  return `${name}${voice.locale ? ` · ${voice.locale}` : ""}${gender ? ` · ${gender}` : ""}${status}`;
 }
 
 function messageFrom(reason: unknown): string {

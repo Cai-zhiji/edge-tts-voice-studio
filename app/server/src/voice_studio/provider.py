@@ -46,15 +46,15 @@ class EdgeTtsProvider:
         return voices
 
     async def synthesize(self, request: SynthesisRequest) -> bytes:
-        communicate = edge_tts.Communicate(
-            request.text,
-            request.voice,
-            rate=_signed(request.rate, "%"),
-            pitch=_signed(request.pitch, "Hz"),
-            volume=_signed(request.volume, "%"),
-        )
         audio = bytearray()
         try:
+            communicate = edge_tts.Communicate(
+                request.text,
+                request.voice,
+                rate=_signed(request.rate, "%"),
+                pitch=_signed(request.pitch, "Hz"),
+                volume=_signed(request.volume, "%"),
+            )
             async for chunk in communicate.stream():
                 if chunk["type"] == "audio":
                     audio.extend(chunk["data"])

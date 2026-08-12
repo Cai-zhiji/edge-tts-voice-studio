@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from importlib.metadata import version
 from typing import Optional
 
 from fastapi import FastAPI, HTTPException, Query
@@ -8,6 +9,9 @@ from fastapi.responses import Response
 
 from .models import SynthesisRequest, Voice
 from .provider import EdgeTtsProvider, ProviderError, TtsProvider
+
+
+EDGE_TTS_VERSION = version("edge-tts")
 
 
 def create_app(provider: Optional[TtsProvider] = None) -> FastAPI:
@@ -26,7 +30,7 @@ def create_app(provider: Optional[TtsProvider] = None) -> FastAPI:
             "status": "ok",
             "service": "voice-studio",
             "provider": "edge-tts",
-            "provider_version": "7.2.8",
+            "provider_version": EDGE_TTS_VERSION,
         }
 
     @app.get("/api/voices", response_model=list[Voice])
