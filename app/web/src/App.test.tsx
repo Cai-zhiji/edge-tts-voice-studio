@@ -424,6 +424,7 @@ describe("方案一基础用户流程", () => {
 
     await user.click(await screen.findByRole("checkbox", { name: "选择 甲文" }));
     await user.click(screen.getByRole("checkbox", { name: "选择 乙文" }));
+    expect(screen.getByText("同名文档会在 ZIP 内自动追加序号。")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "批量下载（2）" }));
 
     const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/outputs/batch-download");

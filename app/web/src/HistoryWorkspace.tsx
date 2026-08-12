@@ -118,6 +118,7 @@ export function HistoryWorkspace() {
             {action === "download" ? <LoaderCircle className="spin" size={17} /> : <Download size={17} />}
             批量下载（{selectedIds.length}）
           </button>
+          {selectedIds.length > 1 && <p className="output-help">同名文档会在 ZIP 内自动追加序号，不会相互覆盖。</p>}
           <label className="field output-title-field">
             <span className="field-label">合并音频标题</span>
             <input value={title} maxLength={200} onChange={(event) => setTitle(event.target.value)} />

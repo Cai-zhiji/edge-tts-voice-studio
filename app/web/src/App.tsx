@@ -383,6 +383,7 @@ export default function App() {
           selectedTaskIds={selectedTaskIds}
           onSelectionChange={selectTask}
           headerActions={<>
+            {selectedTaskIds.length > 1 && <span className="selection-note">同名文档会在 ZIP 内自动追加序号。</span>}
             <button className="button button-secondary" type="button" disabled={!selectedTaskIds.length} onClick={() => void downloadSelected()}><Download size={17} />批量下载（{selectedTaskIds.length}）</button>
             <button className="button button-secondary" type="button" onClick={() => void archiveCompleted()}><Archive size={17} />清除已完成</button>
           </>}
