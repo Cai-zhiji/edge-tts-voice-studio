@@ -1,5 +1,9 @@
 from __future__ import annotations
 
+import asyncio
+import time
+from pathlib import Path
+
 from fastapi.testclient import TestClient
 
 from voice_studio.api import create_app
@@ -11,6 +15,8 @@ class FakeProvider:
     def __init__(self) -> None:
         self.requests: list[SynthesisRequest] = []
         self.fail_with: str | None = None
+        self.fail_text: str | None = None
+        self.delay = 0.0
 
     async def list_voices(self) -> list[Voice]:
         if self.fail_with:
@@ -33,8 +39,10 @@ class FakeProvider:
         ]
 
     async def synthesize(self, request: SynthesisRequest) -> bytes:
-        if self.fail_with:
-            raise ProviderError(self.fail_with)
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail_with or (self.fail_text and self.fail_text in request.text):
+            raise ProviderError(self.fail_with or "指定朗读段失败。")
         self.requests.append(request)
         return b"ID3-fake-mp3"
 
@@ -42,6 +50,17 @@ class FakeProvider:
 def make_client() -> tuple[TestClient, FakeProvider]:
     provider = FakeProvider()
     return TestClient(create_app(provider)), provider
+
+
+def wait_for_task(
+    client: TestClient, task_id: str, statuses: set[str]
+) -> dict[str, object]:
+    deadline = time.monotonic() + 2
+    detail = client.get(f"/api/tasks/{task_id}").json()
+    while detail["status"] not in statuses and time.monotonic() < deadline:
+        time.sleep(0.01)
+        detail = client.get(f"/api/tasks/{task_id}").json()
+    return detail
 
 
 def test_health_reports_local_service_ready() -> None:
@@ -152,3 +171,151 @@ def test_provider_failure_becomes_recoverable_gateway_error() -> None:
     assert response.json() == {
         "detail": "在线朗读服务暂时不可用，请稍后重试。"
     }
+
+
+def test_task_creation_generates_ordered_reading_segments(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+    )
+
+    with TestClient(app) as client:
+        response = client.post(
+            "/api/tasks",
+            json={
+                "title": "测试文档",
+                "text": "第一句话。第二句话！第三句？",
+                "voice": "zh-CN-XiaoxiaoNeural",
+                "rate": -4,
+                "pitch": 0,
+                "volume": 0,
+            },
+        )
+
+        assert response.status_code == 202
+        task_id = response.json()["id"]
+        detail = wait_for_task(client, task_id, {"completed", "failed"})
+
+        assert detail["status"] == "completed"
+        assert detail["progress"] == 100
+        assert [segment["text"] for segment in detail["segments"]] == [
+            "第一句话。",
+            "第二句话！",
+            "第三句？",
+        ]
+        assert [segment["position"] for segment in detail["segments"]] == [1, 2, 3]
+        assert [request.text for request in provider.requests] == [
+            "第一句话。",
+            "第二句话！",
+            "第三句？",
+        ]
+
+
+def test_failed_task_retries_only_unfinished_reading_segments(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    provider.fail_text = "失败"
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "可恢复任务",
+                "text": "已经完成。这里会失败。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        task_id = created["id"]
+        failed = wait_for_task(client, task_id, {"failed"})
+
+        assert failed["completed_segments"] == 1
+        assert failed["segments"][1]["status"] == "failed"
+
+        provider.fail_text = None
+        response = client.post(f"/api/tasks/{task_id}/retry")
+        assert response.status_code == 202
+        completed = wait_for_task(client, task_id, {"completed", "failed"})
+
+        assert completed["status"] == "completed"
+        assert completed["progress"] == 100
+        assert completed["segments"][0]["attempts"] == 1
+        assert completed["segments"][1]["attempts"] == 2
+
+
+def test_queued_task_can_be_cancelled_before_provider_call(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    provider.delay = 0.15
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+    )
+
+    with TestClient(app) as client:
+        first = client.post(
+            "/api/tasks",
+            json={
+                "title": "先生成",
+                "text": "第一个任务。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        second = client.post(
+            "/api/tasks",
+            json={
+                "title": "等待取消",
+                "text": "不应发送给服务。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+
+        response = client.post(f"/api/tasks/{second['id']}/cancel")
+
+        assert response.status_code == 200
+        assert response.json()["status"] == "cancelled"
+        wait_for_task(client, first["id"], {"completed"})
+        time.sleep(0.05)
+        assert [request.text for request in provider.requests] == ["第一个任务。"]
+
+
+def test_task_history_audio_and_delete_survive_service_restart(tmp_path: Path) -> None:
+    database_path = tmp_path / "voice-studio.db"
+    output_root = tmp_path / "audio"
+    first_app = create_app(
+        FakeProvider(), database_path=database_path, output_root=output_root
+    )
+
+    with TestClient(first_app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "持久化任务",
+                "text": "保存这一句。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        task_id = created["id"]
+        assert wait_for_task(client, task_id, {"completed"})["status"] == "completed"
+
+        audio = client.get(f"/api/tasks/{task_id}/segments/1/audio")
+        assert audio.status_code == 200
+        assert audio.content == b"ID3-fake-mp3"
+
+    second_app = create_app(
+        FakeProvider(), database_path=database_path, output_root=output_root
+    )
+    with TestClient(second_app) as client:
+        history = client.get("/api/tasks")
+        assert history.status_code == 200
+        assert history.json()[0]["title"] == "持久化任务"
+
+        response = client.delete(f"/api/tasks/{task_id}")
+        assert response.status_code == 204
+        assert client.get(f"/api/tasks/{task_id}").status_code == 404
+        assert not (output_root / task_id).exists()

@@ -1,6 +1,12 @@
 from __future__ import annotations
 
+from typing import List, Literal, Optional
+
 from pydantic import BaseModel, Field, field_validator
+
+
+TaskStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+SegmentStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 
 
 class Voice(BaseModel):
@@ -24,3 +30,44 @@ class SynthesisRequest(BaseModel):
         if not value.strip():
             raise ValueError("朗读文本不能为空")
         return value
+
+
+class TaskCreate(SynthesisRequest):
+    title: str = Field(min_length=1, max_length=200)
+
+    @field_validator("title")
+    @classmethod
+    def title_must_contain_visible_characters(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("文档标题不能为空")
+        return value.strip()
+
+
+class TaskSegment(BaseModel):
+    position: int
+    text: str
+    status: SegmentStatus
+    attempts: int
+    error: Optional[str] = None
+    audio_ready: bool
+
+
+class TaskSummary(BaseModel):
+    id: str
+    title: str
+    status: TaskStatus
+    progress: int
+    total_segments: int
+    completed_segments: int
+    error: Optional[str] = None
+    created_at: str
+    updated_at: str
+
+
+class TaskDetail(TaskSummary):
+    text: str
+    voice: str
+    rate: int
+    pitch: int
+    volume: int
+    segments: List[TaskSegment]
