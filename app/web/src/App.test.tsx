@@ -460,7 +460,12 @@ describe("方案一基础用户流程", () => {
 
     await user.click(screen.getByRole("button", { name: "历史任务" }));
     await user.click(await screen.findByRole("checkbox", { name: "选择 第一条" }));
-    await user.click(screen.getByRole("checkbox", { name: "选择 第二条" }));
+    expect(screen.getByText("至少选择 2 条完整音频才能合并。")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "合并并下载" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: "选择 第一条" }));
+    await user.click(await screen.findByRole("button", { name: "全选可用音频" }));
+    expect(screen.getByRole("checkbox", { name: "选择 第一条" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "选择 第二条" })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "上移 第二条" }));
     await user.clear(screen.getByLabelText("合并音频标题"));
     await user.type(screen.getByLabelText("合并音频标题"), "课程合集");

@@ -485,11 +485,15 @@ def test_batch_download_returns_all_complete_audio_with_unique_names(
 
     with TestClient(app) as client:
         task_ids = []
-        for text in ["第一份完整音频。", "第二份完整音频。"]:
+        for title, text in [
+            ("同名文档", "第一份完整音频。"),
+            ("同名文档", "第二份完整音频。"),
+            ("同名文档 (2)", "第三份完整音频。"),
+        ]:
             created = client.post(
                 "/api/tasks",
                 json={
-                    "title": "同名文档",
+                    "title": title,
                     "text": text,
                     "voice": "zh-CN-XiaoxiaoNeural",
                 },
@@ -504,8 +508,13 @@ def test_batch_download_returns_all_complete_audio_with_unique_names(
         assert response.status_code == 200
         assert response.headers["content-type"] == "application/zip"
         with zipfile.ZipFile(io.BytesIO(response.content)) as archive:
-            assert archive.namelist() == ["同名文档.mp3", "同名文档 (2).mp3"]
+            assert archive.namelist() == [
+                "同名文档.mp3",
+                "同名文档 (2).mp3",
+                "同名文档 (2) (2).mp3",
+            ]
             assert [archive.read(name) for name in archive.namelist()] == [
+                b"complete-mp3",
                 b"complete-mp3",
                 b"complete-mp3",
             ]

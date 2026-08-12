@@ -11,6 +11,7 @@ import {
   type TaskDetail,
   type TaskSummary,
 } from "./api";
+import { messageFrom } from "./errors";
 
 export type TaskOperation = "cancel" | "retry" | "regenerate" | "merge" | "delete";
 
@@ -93,8 +94,4 @@ function withoutTask(
   const next = { ...tasks };
   delete next[taskId];
   return next;
-}
-
-function messageFrom(reason: unknown): string {
-  return reason instanceof Error ? reason.message : "操作失败，请稍后重试。";
 }

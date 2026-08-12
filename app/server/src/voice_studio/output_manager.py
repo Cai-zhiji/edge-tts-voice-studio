@@ -4,10 +4,13 @@ import os
 import shutil
 import tempfile
 import zipfile
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import datetime
 from pathlib import Path
-from typing import List
+from typing import Any, Iterator, List
+
+from fastapi.responses import FileResponse
 
 from .audio_merger import AudioMerger
 from .tasks import CompleteAudioSource
@@ -28,6 +31,22 @@ class TemporaryArtifact:
         shutil.rmtree(self.directory, ignore_errors=True)
 
 
+class ArtifactFileResponse(FileResponse):
+    def __init__(self, artifact: TemporaryArtifact) -> None:
+        self.artifact = artifact
+        super().__init__(
+            artifact.path,
+            media_type=artifact.media_type,
+            filename=artifact.filename,
+        )
+
+    async def __call__(self, scope: Any, receive: Any, send: Any) -> None:
+        try:
+            await super().__call__(scope, receive, send)
+        finally:
+            self.artifact.cleanup()
+
+
 class OutputManager:
     def __init__(self, temporary_root: Path, audio_merger: AudioMerger) -> None:
         self.temporary_root = temporary_root
@@ -40,9 +59,8 @@ class OutputManager:
     def create_batch_archive(
         self, sources: List[CompleteAudioSource]
     ) -> TemporaryArtifact:
-        directory = self._temporary_directory()
-        archive_path = directory / "complete-audio.zip"
-        try:
+        with self._artifact_directory() as directory:
+            archive_path = directory / "complete-audio.zip"
             names = _unique_audio_names([source.title for source in sources])
             with zipfile.ZipFile(
                 archive_path, "w", compression=zipfile.ZIP_STORED
@@ -57,16 +75,12 @@ class OutputManager:
                 media_type="application/zip",
                 directory=directory,
             )
-        except Exception:
-            shutil.rmtree(directory, ignore_errors=True)
-            raise
 
     async def merge_complete_audio(
         self, sources: List[CompleteAudioSource], title: str
     ) -> TemporaryArtifact:
-        directory = self._temporary_directory()
-        output_path = directory / "merged.mp3"
-        try:
+        with self._artifact_directory() as directory:
+            output_path = directory / "merged.mp3"
             staged_paths: List[Path] = []
             for position, source in enumerate(sources, 1):
                 if not source.path.is_file():
@@ -84,12 +98,17 @@ class OutputManager:
                 media_type="audio/mpeg",
                 directory=directory,
             )
+
+    @contextmanager
+    def _artifact_directory(self) -> Iterator[Path]:
+        directory = Path(
+            tempfile.mkdtemp(prefix="output-", dir=self.temporary_root)
+        )
+        try:
+            yield directory
         except Exception:
             shutil.rmtree(directory, ignore_errors=True)
             raise
-
-    def _temporary_directory(self) -> Path:
-        return Path(tempfile.mkdtemp(prefix="output-", dir=self.temporary_root))
 
 
 def safe_filename(value: str, fallback: str) -> str:
@@ -103,11 +122,15 @@ def safe_filename(value: str, fallback: str) -> str:
 
 
 def _unique_audio_names(titles: List[str]) -> List[str]:
-    used: dict[str, int] = {}
+    used: set[str] = set()
     names: List[str] = []
     for title in titles:
         base = safe_filename(title, "声笺-完整音频")
-        used[base] = used.get(base, 0) + 1
-        suffix = "" if used[base] == 1 else f" ({used[base]})"
-        names.append(f"{base}{suffix}.mp3")
+        candidate = base
+        suffix = 2
+        while candidate.casefold() in used:
+            candidate = f"{base} ({suffix})"
+            suffix += 1
+        used.add(candidate.casefold())
+        names.append(f"{candidate}.mp3")
     return names

@@ -3,6 +3,7 @@ import { ArrowDown, ArrowUp, Check, Download, LoaderCircle, Merge } from "lucide
 
 import { downloadBatch, mergeOutputs } from "./api";
 import { saveArtifact } from "./downloads";
+import { messageFrom } from "./errors";
 import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
 
@@ -17,6 +18,10 @@ export function HistoryWorkspace() {
   const [feedback, setFeedback] = useState("");
 
   const availableIds = useMemo(() => new Set(history.tasks.map((task) => task.id)), [history.tasks]);
+  const readyIds = history.tasks
+    .filter((task) => task.status === "completed" && task.merge_status === "ready")
+    .slice(0, 50)
+    .map((task) => task.id);
   useEffect(() => {
     setSelectedIds((current) => current.filter((taskId) => availableIds.has(taskId)));
   }, [availableIds]);
@@ -28,7 +33,7 @@ export function HistoryWorkspace() {
 
   const select = (taskId: string, selected: boolean) => {
     setSelectedIds((current) => selected
-      ? current.includes(taskId) ? current : [...current, taskId]
+      ? current.includes(taskId) || current.length >= 50 ? current : [...current, taskId]
       : current.filter((item) => item !== taskId));
   };
 
@@ -71,6 +76,15 @@ export function HistoryWorkspace() {
         onRefresh={history.refresh}
         onToggle={history.toggle}
         onAction={history.runAction}
+        headerActions={readyIds.length ? (
+          <button
+            className="button button-secondary"
+            type="button"
+            onClick={() => setSelectedIds(selectedIds.length === readyIds.length ? [] : readyIds)}
+          >
+            {selectedIds.length === readyIds.length ? "取消全选" : "全选可用音频"}
+          </button>
+        ) : undefined}
         selectedTaskIds={selectedIds}
         onSelectionChange={select}
         confirmDelete
@@ -114,13 +128,13 @@ export function HistoryWorkspace() {
           </button>
           {error && <div className="message message-error output-message" role="alert">{error}</div>}
           {feedback && <div className="message message-success output-message" role="status"><Check size={17} />{feedback}</div>}
-          <p className="output-help">合并不会删除原始音频；列表顺序就是成品播放顺序。</p>
+          <p className="output-help">
+            {selectedIds.length === 1
+              ? "至少选择 2 条完整音频才能合并。"
+              : "合并不会删除原始音频；列表顺序就是成品播放顺序。"}
+          </p>
         </div>
       </aside>
     </div>
   );
-}
-
-function messageFrom(reason: unknown): string {
-  return reason instanceof Error ? reason.message : "操作失败，请稍后重试。";
 }

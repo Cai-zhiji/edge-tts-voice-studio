@@ -26,6 +26,7 @@ import {
   type Voice,
 } from "./api";
 import { saveArtifact } from "./downloads";
+import { messageFrom } from "./errors";
 import { HistoryWorkspace } from "./HistoryWorkspace";
 import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
@@ -221,7 +222,7 @@ export default function App() {
 
   const selectTask = (taskId: string, selected: boolean) => {
     setSelectedTaskIds((current) => selected
-      ? current.includes(taskId) ? current : [...current, taskId]
+      ? current.includes(taskId) || current.length >= 50 ? current : [...current, taskId]
       : current.filter((item) => item !== taskId));
   };
 
@@ -416,10 +417,6 @@ function voiceLabel(voice: Voice): string {
   const status = voice.status === "GA" ? "" : ` · ${voice.status}`;
   const name = CHINESE_VOICE_NAMES[voice.short_name] ?? voice.friendly_name;
   return `${name}${voice.locale ? ` · ${voice.locale}` : ""}${gender ? ` · ${gender}` : ""}${status}`;
-}
-
-function messageFrom(reason: unknown): string {
-  return reason instanceof Error ? reason.message : "操作失败，请稍后重试。";
 }
 
 function draftId(): string {
