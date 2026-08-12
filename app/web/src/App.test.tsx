@@ -42,6 +42,8 @@ function taskResponse(body: Record<string, unknown>) {
     total_segments: 1,
     completed_segments: 0,
     error: null,
+    merge_status: "pending",
+    merge_error: null,
     created_at: "2026-08-12T08:00:00+00:00",
     updated_at: "2026-08-12T08:00:00+00:00",
     segments: [{ position: 1, text: body.text, status: "queued", attempts: 0, error: null, audio_ready: false }],
@@ -273,6 +275,85 @@ describe("方案一基础用户流程", () => {
     expect(vi.mocked(fetch).mock.calls.some(([url, init]) => (
       String(url).endsWith("/api/tasks/completed-task/regenerate") && init?.method === "POST"
     ))).toBe(true);
+  });
+
+  it("任务合并完成后优先提供完整 MP3 下载", async () => {
+    const completedTask = {
+      ...taskResponse({ title: "完整音频", text: "第一句。第二句。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "complete-task",
+      status: "completed",
+      progress: 100,
+      completed_segments: 2,
+      total_segments: 2,
+      merge_status: "ready",
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url.endsWith("/api/tasks")) return jsonResponse([completedTask]);
+      return jsonResponse(completedTask);
+    });
+    render(<App />);
+
+    expect(await screen.findByRole("link", { name: /下载完整 MP3/ }))
+      .toHaveAttribute("href", "/api/tasks/complete-task/audio");
+    expect(screen.getByText("完整音频已就绪")).toBeInTheDocument();
+  });
+
+  it("完整音频合并失败后保留任务并允许重新合并", async () => {
+    const failedMergeTask = {
+      ...taskResponse({ title: "待重新合并", text: "第一句。第二句。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "merge-failed-task",
+      status: "completed",
+      progress: 100,
+      completed_segments: 2,
+      total_segments: 2,
+      merge_status: "failed",
+      merge_error: "完整音频合并失败，请确认 FFmpeg 已安装。",
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url.endsWith("/api/tasks")) return jsonResponse([failedMergeTask]);
+      if (url.endsWith("/api/tasks/merge-failed-task/merge") && init?.method === "POST") {
+        return jsonResponse({ ...failedMergeTask, merge_status: "merging", merge_error: null }, 202);
+      }
+      return jsonResponse(failedMergeTask);
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("完整音频合并失败，请确认 FFmpeg 已安装。")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "重新合并" }));
+
+    expect(vi.mocked(fetch).mock.calls.some(([url, init]) => (
+      String(url).endsWith("/api/tasks/merge-failed-task/merge") && init?.method === "POST"
+    ))).toBe(true);
+  });
+
+  it("完整音频正在合并时不提供删除操作", async () => {
+    const mergingTask = {
+      ...taskResponse({ title: "正在合并", text: "第一句。第二句。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "merging-task",
+      status: "completed",
+      progress: 100,
+      completed_segments: 2,
+      total_segments: 2,
+      merge_status: "merging",
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url.endsWith("/api/tasks")) return jsonResponse([mergingTask]);
+      return jsonResponse(mergingTask);
+    });
+    render(<App />);
+
+    expect(await screen.findByText(/正在合并完整音频/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "删除" })).not.toBeInTheDocument();
   });
 
   it("展开的朗读段会随任务轮询更新", async () => {

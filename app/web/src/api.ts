@@ -15,6 +15,7 @@ export type SynthesisSettings = {
 };
 
 export type TaskStatus = "queued" | "running" | "completed" | "failed" | "cancelled";
+export type MergeStatus = "pending" | "merging" | "ready" | "failed";
 
 export type TaskSummary = {
   id: string;
@@ -24,6 +25,8 @@ export type TaskSummary = {
   total_segments: number;
   completed_segments: number;
   error: string | null;
+  merge_status: MergeStatus;
+  merge_error: string | null;
   created_at: string;
   updated_at: string;
 };
@@ -106,6 +109,10 @@ export async function regenerateTask(taskId: string): Promise<TaskDetail> {
   return mutateTask(`/api/tasks/${taskId}/regenerate`, "POST");
 }
 
+export async function mergeTask(taskId: string): Promise<TaskDetail> {
+  return mutateTask(`/api/tasks/${taskId}/merge`, "POST");
+}
+
 export async function deleteTask(taskId: string): Promise<void> {
   const response = await fetch(`/api/tasks/${taskId}`, { method: "DELETE" });
   if (!response.ok) throw await apiError(response);
@@ -113,6 +120,10 @@ export async function deleteTask(taskId: string): Promise<void> {
 
 export function segmentAudioUrl(taskId: string, position: number): string {
   return `/api/tasks/${taskId}/segments/${position}/audio`;
+}
+
+export function fullAudioUrl(taskId: string): string {
+  return `/api/tasks/${taskId}/audio`;
 }
 
 async function mutateTask(url: string, method: "POST"): Promise<TaskDetail> {

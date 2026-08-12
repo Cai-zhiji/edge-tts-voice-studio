@@ -318,7 +318,7 @@ export default function App() {
                 {action === "synthesize" ? "正在创建" : readyDocuments.length > 1 ? `生成 ${readyDocuments.length} 个任务` : "生成 MP3"}
               </button>
             </div>
-            <p className="output-note"><Volume2 size={16} />每个朗读段保存为独立 MP3，可单独下载</p>
+            <p className="output-note"><Volume2 size={16} />完成后生成一个完整 MP3，朗读段仍可单独下载</p>
           </aside>
         </div>
 

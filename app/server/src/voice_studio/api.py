@@ -10,6 +10,7 @@ from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse, JSONResponse, Response
 
+from .audio_merger import AudioMerger, FfmpegAudioMerger
 from .models import SynthesisRequest, TaskCreate, TaskDetail, TaskSummary, Voice
 from .provider import EdgeTtsProvider, ProviderError, TtsProvider
 from .tasks import InvalidTaskStateError, TaskManager, TaskNotFoundError, TaskRepository
@@ -23,11 +24,16 @@ def create_app(
     database_path: Path = Path("app/server/data/voice-studio.db"),
     output_root: Path = Path("app/server/data/audio"),
     segment_timeout_seconds: float = 90,
+    audio_merger: Optional[AudioMerger] = None,
 ) -> FastAPI:
     active_provider = provider or EdgeTtsProvider()
     repository = TaskRepository(database_path)
     task_manager = TaskManager(
-        repository, active_provider, output_root, segment_timeout_seconds
+        repository,
+        active_provider,
+        audio_merger or FfmpegAudioMerger(),
+        output_root,
+        segment_timeout_seconds,
     )
 
     @asynccontextmanager
@@ -36,7 +42,7 @@ def create_app(
         yield
         await task_manager.stop()
 
-    app = FastAPI(title="声笺本地服务", version="0.3.0", lifespan=lifespan)
+    app = FastAPI(title="声笺本地服务", version="0.4.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -116,6 +122,10 @@ def create_app(
     async def regenerate_task(task_id: str) -> TaskDetail:
         return await task_manager.regenerate(task_id)
 
+    @app.post("/api/tasks/{task_id}/merge", response_model=TaskDetail, status_code=202)
+    async def merge_task(task_id: str) -> TaskDetail:
+        return await task_manager.merge(task_id)
+
     @app.delete("/api/tasks/{task_id}", status_code=204)
     async def delete_task(task_id: str) -> Response:
         task_manager.delete(task_id)
@@ -135,6 +145,21 @@ def create_app(
             filename=f"{task_id}-{position:04d}.mp3",
         )
 
+    @app.get("/api/tasks/{task_id}/audio")
+    async def full_task_audio(task_id: str) -> FileResponse:
+        task = repository.get(task_id)
+        try:
+            audio_path = repository.full_audio_path(task_id)
+        except TaskNotFoundError as error:
+            raise HTTPException(status_code=404, detail="完整音频尚未生成。") from error
+        if not audio_path.exists():
+            raise HTTPException(status_code=404, detail="完整音频文件不存在。")
+        return FileResponse(
+            audio_path,
+            media_type="audio/mpeg",
+            filename=f"{_safe_filename(task.title)}.mp3",
+        )
+
     return app
 
 
@@ -143,3 +168,8 @@ async def _synthesize(provider: TtsProvider, request: SynthesisRequest) -> bytes
         return await provider.synthesize(request)
     except ProviderError as error:
         raise HTTPException(status_code=502, detail=str(error)) from error
+
+
+def _safe_filename(title: str) -> str:
+    cleaned = "".join(character for character in title if character not in '/\\:*?"<>|')
+    return cleaned.strip() or "声笺-完整音频"

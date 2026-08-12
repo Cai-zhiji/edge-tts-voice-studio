@@ -7,6 +7,7 @@ from pydantic import BaseModel, Field, field_validator
 
 TaskStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
 SegmentStatus = Literal["queued", "running", "completed", "failed", "cancelled"]
+MergeStatus = Literal["pending", "merging", "ready", "failed"]
 
 
 class Voice(BaseModel):
@@ -60,6 +61,8 @@ class TaskSummary(BaseModel):
     total_segments: int
     completed_segments: int
     error: Optional[str] = None
+    merge_status: MergeStatus
+    merge_error: Optional[str] = None
     created_at: str
     updated_at: str
 

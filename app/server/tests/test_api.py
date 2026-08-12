@@ -47,6 +47,22 @@ class FakeProvider:
         return b"ID3-fake-mp3"
 
 
+class FakeAudioMerger:
+    def __init__(self) -> None:
+        self.calls: list[list[str]] = []
+        self.fail_with: str | None = None
+        self.delay = 0.0
+
+    async def merge(self, input_paths: list[Path], output_path: Path) -> None:
+        self.calls.append([path.name for path in input_paths])
+        if self.delay:
+            await asyncio.sleep(self.delay)
+        if self.fail_with:
+            raise RuntimeError(self.fail_with)
+        output_path.parent.mkdir(parents=True, exist_ok=True)
+        output_path.write_bytes(b"complete-mp3")
+
+
 def make_client() -> tuple[TestClient, FakeProvider]:
     provider = FakeProvider()
     return TestClient(create_app(provider)), provider
@@ -57,7 +73,33 @@ def wait_for_task(
 ) -> dict[str, object]:
     deadline = time.monotonic() + 2
     detail = client.get(f"/api/tasks/{task_id}").json()
-    while detail["status"] not in statuses and time.monotonic() < deadline:
+    while (
+        detail["status"] not in statuses
+        or (
+            detail["status"] == "completed"
+            and detail["merge_status"] not in {"ready", "failed"}
+        )
+    ) and time.monotonic() < deadline:
+        time.sleep(0.01)
+        detail = client.get(f"/api/tasks/{task_id}").json()
+    return detail
+
+
+def wait_for_full_audio(client: TestClient, task_id: str) -> dict[str, object]:
+    deadline = time.monotonic() + 2
+    detail = client.get(f"/api/tasks/{task_id}").json()
+    while detail["merge_status"] != "ready" and time.monotonic() < deadline:
+        time.sleep(0.01)
+        detail = client.get(f"/api/tasks/{task_id}").json()
+    return detail
+
+
+def wait_for_merge_status(
+    client: TestClient, task_id: str, status: str
+) -> dict[str, object]:
+    deadline = time.monotonic() + 2
+    detail = client.get(f"/api/tasks/{task_id}").json()
+    while detail["merge_status"] != status and time.monotonic() < deadline:
         time.sleep(0.01)
         detail = client.get(f"/api/tasks/{task_id}").json()
     return detail
@@ -211,6 +253,138 @@ def test_task_creation_generates_ordered_reading_segments(tmp_path: Path) -> Non
             "第二句话！",
             "第三句？",
         ]
+
+
+def test_completed_task_provides_one_full_document_mp3(tmp_path: Path) -> None:
+    merger = FakeAudioMerger()
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "完整朗读",
+                "text": "第一句话。第二句话。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        completed = wait_for_task(client, created["id"], {"completed", "failed"})
+
+        assert completed["status"] == "completed"
+        assert completed["merge_status"] == "ready"
+        assert merger.calls == [["0001.mp3", "0002.mp3"]]
+
+        response = client.get(f"/api/tasks/{created['id']}/audio")
+        assert response.status_code == 200
+        assert response.content == b"complete-mp3"
+        assert response.headers["content-type"] == "audio/mpeg"
+        assert "filename*=utf-8''" in response.headers["content-disposition"].lower()
+
+
+def test_failed_merge_keeps_segments_and_can_be_retried(tmp_path: Path) -> None:
+    merger = FakeAudioMerger()
+    merger.fail_with = "ffmpeg failed"
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "重新合并",
+                "text": "第一句话。第二句话。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        task_id = created["id"]
+        completed = wait_for_task(client, task_id, {"completed"})
+
+        assert completed["merge_status"] == "failed"
+        assert completed["merge_error"] == "完整音频合并失败，请稍后重新合并。"
+        assert completed["completed_segments"] == 2
+        assert client.get(f"/api/tasks/{task_id}/audio").status_code == 404
+
+        merger.fail_with = None
+        response = client.post(f"/api/tasks/{task_id}/merge")
+        assert response.status_code == 202
+        ready = wait_for_full_audio(client, task_id)
+
+        assert ready["status"] == "completed"
+        assert ready["merge_status"] == "ready"
+        assert len(merger.calls) == 2
+
+
+def test_remerge_keeps_completed_task_out_of_synthesis_lifecycle(tmp_path: Path) -> None:
+    merger = FakeAudioMerger()
+    app = create_app(
+        FakeProvider(),
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        audio_merger=merger,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "独立合并状态",
+                "text": "第一句话。第二句话。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        wait_for_full_audio(client, created["id"])
+        merger.delay = 0.2
+
+        response = client.post(f"/api/tasks/{created['id']}/merge")
+
+        assert response.status_code == 202
+        assert response.json()["status"] == "completed"
+        assert response.json()["merge_status"] == "merging"
+        assert client.post(f"/api/tasks/{created['id']}/cancel").status_code == 409
+        assert client.delete(f"/api/tasks/{created['id']}").status_code == 409
+
+
+def test_interrupted_merge_is_requeued_after_service_restart(tmp_path: Path) -> None:
+    database_path = tmp_path / "voice-studio.db"
+    output_root = tmp_path / "audio"
+    interrupted_merger = FakeAudioMerger()
+    interrupted_merger.delay = 1
+    first_app = create_app(
+        FakeProvider(), database_path, output_root, audio_merger=interrupted_merger
+    )
+
+    with TestClient(first_app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "重启恢复合并",
+                "text": "第一句话。第二句话。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        interrupted = wait_for_merge_status(client, created["id"], "merging")
+        assert interrupted["status"] == "completed"
+        assert client.delete(f"/api/tasks/{created['id']}").status_code == 409
+
+    recovered_merger = FakeAudioMerger()
+    second_app = create_app(
+        FakeProvider(), database_path, output_root, audio_merger=recovered_merger
+    )
+    with TestClient(second_app) as client:
+        ready = wait_for_full_audio(client, created["id"])
+
+        assert ready["status"] == "completed"
+        assert ready["merge_status"] == "ready"
+        assert recovered_merger.calls == [["0001.mp3", "0002.mp3"]]
 
 
 def test_failed_task_retries_only_unfinished_reading_segments(tmp_path: Path) -> None:

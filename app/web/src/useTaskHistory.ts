@@ -5,13 +5,14 @@ import {
   deleteTask,
   getTask,
   getTasks,
+  mergeTask,
   regenerateTask,
   retryTask,
   type TaskDetail,
   type TaskSummary,
 } from "./api";
 
-export type TaskOperation = "cancel" | "retry" | "regenerate" | "delete";
+export type TaskOperation = "cancel" | "retry" | "regenerate" | "merge" | "delete";
 
 export function useTaskHistory() {
   const [tasks, setTasks] = useState<TaskSummary[]>([]);
@@ -63,6 +64,7 @@ export function useTaskHistory() {
       if (operation === "cancel") await cancelTask(taskId);
       if (operation === "retry") await retryTask(taskId);
       if (operation === "regenerate") await regenerateTask(taskId);
+      if (operation === "merge") await mergeTask(taskId);
       if (operation === "delete") await deleteTask(taskId);
       setExpandedTasks((current) => withoutTask(current, taskId));
       await refresh();

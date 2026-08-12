@@ -1,6 +1,6 @@
 import { Download, ListMusic, RotateCcw, Trash2 } from "lucide-react";
 
-import { segmentAudioUrl, type TaskDetail, type TaskStatus, type TaskSummary } from "./api";
+import { fullAudioUrl, segmentAudioUrl, type TaskDetail, type TaskStatus, type TaskSummary } from "./api";
 import type { TaskOperation } from "./useTaskHistory";
 
 export function TaskHistory({
@@ -57,6 +57,15 @@ function TaskCard({
       <progress max="100" value={task.progress} aria-label={`${task.title}进度`}>{task.progress}%</progress>
       <div className="task-meta"><span>{task.progress}% · {remainingLabel(task)}</span><time>{formatTime(task.updated_at)}</time></div>
       {task.error && <p className="task-error">{task.error}</p>}
+      {task.merge_error && <p className="task-error">{task.merge_error}</p>}
+      {task.merge_status === "ready" && (
+        <div className="full-audio-ready">
+          <span>完整音频已就绪</span>
+          <a className="button button-primary" href={fullAudioUrl(task.id)} download>
+            <Download size={16} />下载完整 MP3
+          </a>
+        </div>
+      )}
       <div className="task-actions">
         <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
         {active && <button type="button" onClick={() => void onAction(task.id, "cancel")}>取消</button>}
@@ -66,7 +75,13 @@ function TaskCard({
         {task.status === "completed" && (
           <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={15} />重新生成</button>
         )}
-        {!active && <button type="button" className="danger-action" onClick={() => void onAction(task.id, "delete")}><Trash2 size={15} />删除</button>}
+        {task.status === "completed" && task.merge_status === "failed" && (
+          <button type="button" onClick={() => void onAction(task.id, "merge")}><RotateCcw size={15} />重新合并</button>
+        )}
+        {task.status === "completed" && task.merge_status === "pending" && (
+          <button type="button" onClick={() => void onAction(task.id, "merge")}><Download size={15} />生成完整 MP3</button>
+        )}
+        {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={() => void onAction(task.id, "delete")}><Trash2 size={15} />删除</button>}
       </div>
       {detail && (
         <ol className="segment-list">
@@ -95,6 +110,9 @@ function formatTime(value: string): string {
 
 function remainingLabel(task: TaskSummary): string {
   if (task.status === "queued") return "等待前序任务";
+  if (task.merge_status === "merging") return "正在合并完整音频";
+  if (task.merge_status === "ready") return "完整音频已就绪";
+  if (task.merge_status === "failed") return "朗读段已保留";
   if (task.status !== "running" || task.progress <= 0) return statusLabel(task.status);
   const started = new Date(task.created_at).getTime();
   const elapsedSeconds = Math.max(1, (Date.now() - started) / 1_000);

@@ -5,14 +5,17 @@ import re
 import shutil
 import sqlite3
 from contextlib import suppress
+from dataclasses import dataclass
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Iterable, List
+from typing import Iterable, List, Literal, Tuple
 from uuid import uuid4
 
 from pydantic import TypeAdapter
 
+from .audio_merger import AudioMergeError, AudioMerger
 from .models import (
+    MergeStatus,
     SegmentStatus,
     SynthesisRequest,
     TaskCreate,
@@ -28,6 +31,14 @@ SENTENCE_PATTERN = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?[ \t]*|\n
 MAX_SEGMENT_LENGTH = 800
 TASK_STATUS_ADAPTER: TypeAdapter[TaskStatus] = TypeAdapter(TaskStatus)
 SEGMENT_STATUS_ADAPTER: TypeAdapter[SegmentStatus] = TypeAdapter(SegmentStatus)
+MERGE_STATUS_ADAPTER: TypeAdapter[MergeStatus] = TypeAdapter(MergeStatus)
+WorkKind = Literal["synthesize", "merge"]
+
+
+@dataclass(frozen=True)
+class WorkItem:
+    task_id: str
+    kind: WorkKind
 
 
 class TaskNotFoundError(LookupError):
@@ -57,6 +68,9 @@ class TaskRepository:
                     volume INTEGER NOT NULL,
                     status TEXT NOT NULL,
                     error TEXT,
+                    merge_status TEXT NOT NULL DEFAULT 'pending',
+                    merge_error TEXT,
+                    full_audio_path TEXT,
                     created_at TEXT NOT NULL,
                     updated_at TEXT NOT NULL
                 );
@@ -73,6 +87,18 @@ class TaskRepository:
                 CREATE INDEX IF NOT EXISTS tasks_updated_at_idx ON tasks(updated_at DESC);
                 """
             )
+            task_columns = {
+                str(row["name"])
+                for row in connection.execute("PRAGMA table_info(tasks)").fetchall()
+            }
+            if "merge_status" not in task_columns:
+                connection.execute(
+                    "ALTER TABLE tasks ADD COLUMN merge_status TEXT NOT NULL DEFAULT 'pending'"
+                )
+            if "merge_error" not in task_columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN merge_error TEXT")
+            if "full_audio_path" not in task_columns:
+                connection.execute("ALTER TABLE tasks ADD COLUMN full_audio_path TEXT")
 
     def create(self, request: TaskCreate) -> TaskDetail:
         task_id = uuid4().hex
@@ -136,9 +162,16 @@ class TaskRepository:
                 segments=[self._segment(segment) for segment in segment_rows],
             )
 
-    def recover_unfinished(self) -> List[str]:
+    def recover_unfinished(self) -> Tuple[List[str], List[str]]:
         now = _now()
         with self._connect() as connection:
+            interrupted_merges = connection.execute(
+                """
+                SELECT id FROM tasks
+                WHERE status = 'completed' AND merge_status = 'merging'
+                ORDER BY created_at
+                """
+            ).fetchall()
             connection.execute(
                 """
                 UPDATE segments SET status = 'queued', error = NULL
@@ -147,15 +180,26 @@ class TaskRepository:
             )
             connection.execute(
                 """
-                UPDATE tasks SET status = 'queued', error = NULL, updated_at = ?
+                UPDATE tasks
+                SET status = 'queued', error = NULL, updated_at = ?
                 WHERE status IN ('queued', 'running')
+                """,
+                (now,),
+            )
+            connection.execute(
+                """
+                UPDATE tasks SET merge_status = 'pending', updated_at = ?
+                WHERE merge_status = 'merging'
                 """,
                 (now,),
             )
             rows = connection.execute(
                 "SELECT id FROM tasks WHERE status = 'queued' ORDER BY created_at"
             ).fetchall()
-            return [str(row["id"]) for row in rows]
+            return (
+                [str(row["id"]) for row in rows],
+                [str(row["id"]) for row in interrupted_merges],
+            )
 
     def set_task_status(
         self, task_id: str, status: TaskStatus, error: str | None = None
@@ -238,7 +282,29 @@ class TaskRepository:
             )
             connection.execute(
                 """
-                UPDATE tasks SET status = 'queued', error = NULL, updated_at = ?
+                UPDATE tasks
+                SET status = 'queued', error = NULL, merge_status = 'pending',
+                    merge_error = NULL, full_audio_path = NULL, updated_at = ?
+                WHERE id = ?
+                """,
+                (_now(), task_id),
+            )
+        return self.get(task_id)
+
+    def queue_merge(self, task_id: str) -> TaskDetail:
+        task = self.get(task_id)
+        if task.status != "completed" or any(
+            segment.status != "completed" for segment in task.segments
+        ):
+            raise InvalidTaskStateError("只有朗读段全部完成的任务可以重新合并。")
+        if task.merge_status == "merging":
+            raise InvalidTaskStateError("完整音频正在合并，请稍候。")
+        with self._connect() as connection:
+            connection.execute(
+                """
+                UPDATE tasks
+                SET merge_status = 'merging', merge_error = NULL,
+                    full_audio_path = NULL, updated_at = ?
                 WHERE id = ?
                 """,
                 (_now(), task_id),
@@ -247,7 +313,7 @@ class TaskRepository:
 
     def delete(self, task_id: str) -> None:
         task = self.get(task_id)
-        if task.status in {"queued", "running"}:
+        if task.status in {"queued", "running"} or task.merge_status == "merging":
             raise InvalidTaskStateError("请先取消活动任务，再执行删除。")
         with self._connect() as connection:
             connection.execute("DELETE FROM segments WHERE task_id = ?", (task_id,))
@@ -265,6 +331,54 @@ class TaskRepository:
             if row is None or not row["audio_path"]:
                 raise TaskNotFoundError(f"{task_id}:{position}")
             return Path(str(row["audio_path"]))
+
+    def segment_audio_paths(self, task_id: str) -> List[Path]:
+        task = self.get(task_id)
+        if not task.segments or any(segment.status != "completed" for segment in task.segments):
+            raise InvalidTaskStateError("朗读段尚未全部生成，暂时不能合并完整音频。")
+        with self._connect() as connection:
+            rows = connection.execute(
+                """
+                SELECT audio_path FROM segments
+                WHERE task_id = ? ORDER BY position
+                """,
+                (task_id,),
+            ).fetchall()
+        if any(not row["audio_path"] for row in rows):
+            raise InvalidTaskStateError("朗读段音频不完整，请重新生成后重试。")
+        return [Path(str(row["audio_path"])) for row in rows]
+
+    def set_merge_status(
+        self,
+        task_id: str,
+        status: MergeStatus,
+        error: str | None = None,
+        audio_path: Path | None = None,
+    ) -> None:
+        with self._connect() as connection:
+            result = connection.execute(
+                """
+                UPDATE tasks
+                SET merge_status = ?, merge_error = ?, full_audio_path = ?, updated_at = ?
+                WHERE id = ?
+                """,
+                (status, error, str(audio_path) if audio_path else None, _now(), task_id),
+            )
+            if result.rowcount == 0:
+                raise TaskNotFoundError(task_id)
+
+    def full_audio_path(self, task_id: str) -> Path:
+        with self._connect() as connection:
+            row = connection.execute(
+                """
+                SELECT full_audio_path FROM tasks
+                WHERE id = ? AND merge_status = 'ready'
+                """,
+                (task_id,),
+            ).fetchone()
+        if row is None or not row["full_audio_path"]:
+            raise TaskNotFoundError(task_id)
+        return Path(str(row["full_audio_path"]))
 
     def _summary(self, connection: sqlite3.Connection, row: sqlite3.Row) -> TaskSummary:
         counts = connection.execute(
@@ -286,6 +400,10 @@ class TaskRepository:
             total_segments=total,
             completed_segments=completed,
             error=str(row["error"]) if row["error"] is not None else None,
+            merge_status=MERGE_STATUS_ADAPTER.validate_python(row["merge_status"]),
+            merge_error=(
+                str(row["merge_error"]) if row["merge_error"] is not None else None
+            ),
             created_at=str(row["created_at"]),
             updated_at=str(row["updated_at"]),
         )
@@ -319,21 +437,26 @@ class TaskManager:
         self,
         repository: TaskRepository,
         provider: TtsProvider,
+        audio_merger: AudioMerger,
         output_root: Path,
         segment_timeout_seconds: float = 90,
     ) -> None:
         self.repository = repository
         self.provider = provider
+        self.audio_merger = audio_merger
         self.output_root = output_root
         self.segment_timeout_seconds = segment_timeout_seconds
-        self._queue: asyncio.Queue[str] | None = None
+        self._queue: asyncio.Queue[WorkItem] | None = None
         self._worker: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
         self.repository.initialize()
         self._queue = asyncio.Queue()
-        for task_id in self.repository.recover_unfinished():
-            await self._queue.put(task_id)
+        synthesis_tasks, merge_tasks = self.repository.recover_unfinished()
+        for task_id in synthesis_tasks:
+            await self._queue.put(WorkItem(task_id, "synthesize"))
+        for task_id in merge_tasks:
+            await self._queue.put(WorkItem(task_id, "merge"))
         self._worker = asyncio.create_task(self._run(), name="voice-studio-task-worker")
 
     async def stop(self) -> None:
@@ -346,12 +469,12 @@ class TaskManager:
 
     async def create(self, request: TaskCreate) -> TaskDetail:
         task = self.repository.create(request)
-        await self._active_queue().put(task.id)
+        await self._active_queue().put(WorkItem(task.id, "synthesize"))
         return task
 
     async def retry(self, task_id: str) -> TaskDetail:
         task = self.repository.retry(task_id)
-        await self._active_queue().put(task.id)
+        await self._active_queue().put(WorkItem(task.id, "synthesize"))
         return task
 
     async def regenerate(self, task_id: str) -> TaskDetail:
@@ -367,6 +490,11 @@ class TaskManager:
             )
         )
 
+    async def merge(self, task_id: str) -> TaskDetail:
+        task = self.repository.queue_merge(task_id)
+        await self._active_queue().put(WorkItem(task.id, "merge"))
+        return task
+
     def delete(self, task_id: str) -> None:
         self.repository.delete(task_id)
         shutil.rmtree(self.output_root / task_id, ignore_errors=True)
@@ -374,14 +502,26 @@ class TaskManager:
     async def _run(self) -> None:
         queue = self._active_queue()
         while True:
-            task_id = await queue.get()
+            item = await queue.get()
             try:
                 try:
-                    await self._process(task_id)
+                    if item.kind == "synthesize":
+                        await self._process(item.task_id)
+                    else:
+                        await self._process_merge(item.task_id)
                 except Exception:
-                    self._mark_unexpected_failure(task_id)
+                    if item.kind == "synthesize":
+                        self._mark_unexpected_failure(item.task_id)
+                    else:
+                        self._mark_unexpected_merge_failure(item.task_id)
             finally:
                 queue.task_done()
+
+    def _mark_unexpected_merge_failure(self, task_id: str) -> None:
+        with suppress(Exception):
+            self.repository.set_merge_status(
+                task_id, "failed", "完整音频合并失败，请稍后重新合并。"
+            )
 
     def _mark_unexpected_failure(self, task_id: str) -> None:
         message = "本地任务处理失败，请检查存储空间后重试。"
@@ -398,7 +538,7 @@ class TaskManager:
             # The worker must remain alive even when the persistence layer is unavailable.
             return
 
-    def _active_queue(self) -> asyncio.Queue[str]:
+    def _active_queue(self) -> asyncio.Queue[WorkItem]:
         if self._queue is None:
             raise RuntimeError("任务管理器尚未启动。")
         return self._queue
@@ -454,7 +594,37 @@ class TaskManager:
             audio_path.write_bytes(audio)
             self.repository.set_segment_completed(task_id, segment.position, audio_path)
 
+        self.repository.set_merge_status(task_id, "merging")
         self.repository.set_task_status(task_id, "completed")
+        await self._merge(task_id)
+
+    async def _process_merge(self, task_id: str) -> None:
+        try:
+            task = self.repository.get(task_id)
+        except TaskNotFoundError:
+            return
+        if task.status != "completed" or task.merge_status not in {"pending", "merging"}:
+            return
+        await self._merge(task_id)
+
+    async def _merge(self, task_id: str) -> None:
+        task_directory = self.output_root / task_id
+        output_path = task_directory / "complete.mp3"
+        if self.repository.get(task_id).merge_status != "merging":
+            self.repository.set_merge_status(task_id, "merging")
+        try:
+            await self.audio_merger.merge(
+                self.repository.segment_audio_paths(task_id), output_path
+            )
+        except Exception as error:
+            message = (
+                str(error)
+                if isinstance(error, AudioMergeError)
+                else "完整音频合并失败，请稍后重新合并。"
+            )
+            self.repository.set_merge_status(task_id, "failed", message)
+            return
+        self.repository.set_merge_status(task_id, "ready", audio_path=output_path)
 
 
 def split_reading_segments(text: str) -> list[str]:
