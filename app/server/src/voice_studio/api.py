@@ -6,9 +6,9 @@ from pathlib import Path
 from typing import AsyncIterator
 from typing import Optional
 
-from fastapi import FastAPI, HTTPException, Query
+from fastapi import FastAPI, HTTPException, Query, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import FileResponse, JSONResponse, Response
 
 from .models import SynthesisRequest, TaskCreate, TaskDetail, TaskSummary, Voice
 from .provider import EdgeTtsProvider, ProviderError, TtsProvider
@@ -43,6 +43,18 @@ def create_app(
         allow_methods=["GET", "POST", "DELETE"],
         allow_headers=["Content-Type"],
     )
+
+    @app.exception_handler(TaskNotFoundError)
+    async def task_not_found(
+        _request: Request, _error: TaskNotFoundError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=404, content={"detail": "未找到这个合成任务。"})
+
+    @app.exception_handler(InvalidTaskStateError)
+    async def invalid_task_state(
+        _request: Request, error: InvalidTaskStateError
+    ) -> JSONResponse:
+        return JSONResponse(status_code=409, content={"detail": str(error)})
 
     @app.get("/api/health")
     async def health() -> dict[str, str]:
@@ -88,46 +100,25 @@ def create_app(
 
     @app.get("/api/tasks/{task_id}", response_model=TaskDetail)
     async def task(task_id: str) -> TaskDetail:
-        try:
-            return repository.get(task_id)
-        except TaskNotFoundError as error:
-            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
+        return repository.get(task_id)
 
     @app.post("/api/tasks/{task_id}/cancel", response_model=TaskDetail)
     async def cancel_task(task_id: str) -> TaskDetail:
-        try:
-            return repository.cancel(task_id)
-        except TaskNotFoundError as error:
-            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
-        except InvalidTaskStateError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        return repository.cancel(task_id)
 
     @app.post("/api/tasks/{task_id}/retry", response_model=TaskDetail, status_code=202)
     async def retry_task(task_id: str) -> TaskDetail:
-        try:
-            return await task_manager.retry(task_id)
-        except TaskNotFoundError as error:
-            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
-        except InvalidTaskStateError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        return await task_manager.retry(task_id)
 
     @app.post(
         "/api/tasks/{task_id}/regenerate", response_model=TaskDetail, status_code=202
     )
     async def regenerate_task(task_id: str) -> TaskDetail:
-        try:
-            return await task_manager.regenerate(task_id)
-        except TaskNotFoundError as error:
-            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
+        return await task_manager.regenerate(task_id)
 
     @app.delete("/api/tasks/{task_id}", status_code=204)
     async def delete_task(task_id: str) -> Response:
-        try:
-            task_manager.delete(task_id)
-        except TaskNotFoundError as error:
-            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
-        except InvalidTaskStateError as error:
-            raise HTTPException(status_code=409, detail=str(error)) from error
+        task_manager.delete(task_id)
         return Response(status_code=204)
 
     @app.get("/api/tasks/{task_id}/segments/{position}/audio")

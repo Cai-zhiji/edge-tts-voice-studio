@@ -10,12 +10,24 @@ from pathlib import Path
 from typing import Iterable, List
 from uuid import uuid4
 
-from .models import SynthesisRequest, TaskCreate, TaskDetail, TaskSegment, TaskSummary
+from pydantic import TypeAdapter
+
+from .models import (
+    SegmentStatus,
+    SynthesisRequest,
+    TaskCreate,
+    TaskDetail,
+    TaskSegment,
+    TaskStatus,
+    TaskSummary,
+)
 from .provider import ProviderError, TtsProvider
 
 
 SENTENCE_PATTERN = re.compile(r"[^。！？!?；;\n]+[。！？!?；;]?[ \t]*|\n+")
 MAX_SEGMENT_LENGTH = 800
+TASK_STATUS_ADAPTER: TypeAdapter[TaskStatus] = TypeAdapter(TaskStatus)
+SEGMENT_STATUS_ADAPTER: TypeAdapter[SegmentStatus] = TypeAdapter(SegmentStatus)
 
 
 class TaskNotFoundError(LookupError):
@@ -145,7 +157,9 @@ class TaskRepository:
             ).fetchall()
             return [str(row["id"]) for row in rows]
 
-    def set_task_status(self, task_id: str, status: str, error: str | None = None) -> None:
+    def set_task_status(
+        self, task_id: str, status: TaskStatus, error: str | None = None
+    ) -> None:
         with self._connect() as connection:
             result = connection.execute(
                 "UPDATE tasks SET status = ?, error = ?, updated_at = ? WHERE id = ?",
@@ -267,7 +281,7 @@ class TaskRepository:
         return TaskSummary(
             id=str(row["id"]),
             title=str(row["title"]),
-            status=str(row["status"]),  # type: ignore[arg-type]
+            status=TASK_STATUS_ADAPTER.validate_python(row["status"]),
             progress=progress,
             total_segments=total,
             completed_segments=completed,
@@ -281,7 +295,7 @@ class TaskRepository:
         return TaskSegment(
             position=int(row["position"]),
             text=str(row["text"]),
-            status=str(row["status"]),  # type: ignore[arg-type]
+            status=SEGMENT_STATUS_ADAPTER.validate_python(row["status"]),
             attempts=int(row["attempts"]),
             error=str(row["error"]) if row["error"] is not None else None,
             audio_ready=bool(row["audio_path"]),
@@ -362,9 +376,27 @@ class TaskManager:
         while True:
             task_id = await queue.get()
             try:
-                await self._process(task_id)
+                try:
+                    await self._process(task_id)
+                except Exception:
+                    self._mark_unexpected_failure(task_id)
             finally:
                 queue.task_done()
+
+    def _mark_unexpected_failure(self, task_id: str) -> None:
+        message = "本地任务处理失败，请检查存储空间后重试。"
+        try:
+            task = self.repository.get(task_id)
+            running = next(
+                (segment for segment in task.segments if segment.status == "running"),
+                None,
+            )
+            if running is not None:
+                self.repository.set_segment_failed(task_id, running.position, message)
+            self.repository.set_task_status(task_id, "failed", message)
+        except Exception:
+            # The worker must remain alive even when the persistence layer is unavailable.
+            return
 
     def _active_queue(self) -> asyncio.Queue[str]:
         if self._queue is None:

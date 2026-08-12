@@ -274,4 +274,43 @@ describe("方案一基础用户流程", () => {
       String(url).endsWith("/api/tasks/completed-task/regenerate") && init?.method === "POST"
     ))).toBe(true);
   });
+
+  it("展开的朗读段会随任务轮询更新", async () => {
+    let taskPolls = 0;
+    const running = {
+      ...taskResponse({ title: "进行中任务", text: "等待完成。", voice: "zh-CN-XiaoxiaoNeural" }),
+      id: "running-task",
+      status: "running",
+      progress: 0,
+      segments: [{ position: 1, text: "等待完成。", status: "running", attempts: 1, error: null, audio_ready: false }],
+    };
+    const completed = {
+      ...running,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      segments: [{ position: 1, text: "等待完成。", status: "completed", attempts: 1, error: null, audio_ready: true }],
+    };
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") {
+        taskPolls += 1;
+        return jsonResponse([taskPolls > 1 ? completed : running]);
+      }
+      if (url === "/api/tasks/running-task") return jsonResponse(taskPolls > 1 ? completed : running);
+      return jsonResponse({});
+    });
+    const user = userEvent.setup();
+    render(<App />);
+
+    expect(await screen.findByText("进行中任务")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "查看朗读段" }));
+    expect(screen.getByText("生成中", { selector: "small" })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(screen.getByRole("link", { name: "下载" })).toBeInTheDocument();
+    }, { timeout: 2_500 });
+  });
 });

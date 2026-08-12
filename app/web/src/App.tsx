@@ -3,38 +3,26 @@ import {
   AudioLines,
   Check,
   ChevronDown,
-  Download,
   FileAudio,
-  ListMusic,
   LoaderCircle,
   Play,
   Plus,
-  RotateCcw,
   SlidersHorizontal,
-  Trash2,
   Upload,
   Volume2,
   X,
 } from "lucide-react";
 
 import {
-  cancelTask,
   checkHealth,
   createAudio,
   createTask,
-  deleteTask,
-  getTask,
-  getTasks,
   getVoices,
-  regenerateTask,
-  retryTask,
-  segmentAudioUrl,
   type SynthesisSettings,
-  type TaskDetail,
-  type TaskStatus,
-  type TaskSummary,
   type Voice,
 } from "./api";
+import { TaskHistory } from "./TaskHistory";
+import { useTaskHistory } from "./useTaskHistory";
 
 type Action = "idle" | "preview" | "synthesize";
 type DraftDocument = { id: string; title: string; text: string };
@@ -70,9 +58,7 @@ export default function App() {
   const [error, setError] = useState("");
   const [feedback, setFeedback] = useState("");
   const [previewUrl, setPreviewUrl] = useState("");
-  const [tasks, setTasks] = useState<TaskSummary[]>([]);
-  const [historyError, setHistoryError] = useState("");
-  const [expandedTasks, setExpandedTasks] = useState<Record<string, TaskDetail>>({});
+  const taskHistory = useTaskHistory();
 
   const activeDocument = documents.find((item) => item.id === activeDocumentId) ?? documents[0];
   const readyDocuments = documents.filter((item) => item.text.trim());
@@ -99,15 +85,6 @@ export default function App() {
     }
   }, []);
 
-  const refreshTasks = useCallback(async () => {
-    try {
-      setTasks(await getTasks());
-      setHistoryError("");
-    } catch (reason) {
-      setHistoryError(messageFrom(reason));
-    }
-  }, []);
-
   useEffect(() => {
     let active = true;
     void checkHealth().then((ready) => {
@@ -117,12 +94,6 @@ export default function App() {
   }, []);
 
   useEffect(() => { void loadVoices(); }, [loadVoices]);
-
-  useEffect(() => {
-    void refreshTasks();
-    const timer = window.setInterval(() => { void refreshTasks(); }, 1_000);
-    return () => window.clearInterval(timer);
-  }, [refreshTasks]);
 
   useEffect(() => {
     localStorage.setItem(PRESET_KEY, JSON.stringify({ voice, rate, pitch, volume }));
@@ -187,7 +158,7 @@ export default function App() {
         await createTask(document.title, { ...settings, text: document.text });
       }
       setFeedback(`已创建 ${readyDocuments.length} 个合成任务。`);
-      await refreshTasks();
+      await taskHistory.refresh();
     } catch (reason) {
       setError(messageFrom(reason));
     } finally {
@@ -220,41 +191,6 @@ export default function App() {
     }
   };
 
-  const runTaskAction = async (taskId: string, operation: "cancel" | "retry" | "regenerate" | "delete") => {
-    setError("");
-    try {
-      if (operation === "cancel") await cancelTask(taskId);
-      if (operation === "retry") await retryTask(taskId);
-      if (operation === "regenerate") await regenerateTask(taskId);
-      if (operation === "delete") await deleteTask(taskId);
-      setExpandedTasks((current) => {
-        const next = { ...current };
-        delete next[taskId];
-        return next;
-      });
-      await refreshTasks();
-    } catch (reason) {
-      setError(messageFrom(reason));
-    }
-  };
-
-  const toggleTaskDetails = async (taskId: string) => {
-    if (expandedTasks[taskId]) {
-      setExpandedTasks((current) => {
-        const next = { ...current };
-        delete next[taskId];
-        return next;
-      });
-      return;
-    }
-    try {
-      const detail = await getTask(taskId);
-      setExpandedTasks((current) => ({ ...current, [taskId]: detail }));
-    } catch (reason) {
-      setError(messageFrom(reason));
-    }
-  };
-
   return (
     <div className="app-page">
       <header className="topbar">
@@ -275,7 +211,7 @@ export default function App() {
             <div><dt>文档</dt><dd>{readyDocuments.length ? `${readyDocuments.length} 篇` : "未输入"}</dd></div>
             <div><dt>字数</dt><dd>{totalCharacters.toLocaleString()}</dd></div>
             <div><dt>预计时长</dt><dd>{estimatedSeconds ? `${estimatedSeconds} 秒` : "—"}</dd></div>
-            <div><dt>历史任务</dt><dd>{tasks.length}</dd></div>
+            <div><dt>历史任务</dt><dd>{taskHistory.tasks.length}</dd></div>
           </dl>
         </section>
 
@@ -387,85 +323,15 @@ export default function App() {
         </div>
 
         <TaskHistory
-          tasks={tasks}
-          error={historyError}
-          expandedTasks={expandedTasks}
-          onRefresh={refreshTasks}
-          onToggle={toggleTaskDetails}
-          onAction={runTaskAction}
+          tasks={taskHistory.tasks}
+          error={taskHistory.error}
+          expandedTasks={taskHistory.expandedTasks}
+          onRefresh={taskHistory.refresh}
+          onToggle={taskHistory.toggle}
+          onAction={taskHistory.runAction}
         />
       </main>
     </div>
-  );
-}
-
-function TaskHistory({
-  tasks,
-  error,
-  expandedTasks,
-  onRefresh,
-  onToggle,
-  onAction,
-}: {
-  tasks: TaskSummary[];
-  error: string;
-  expandedTasks: Record<string, TaskDetail>;
-  onRefresh: () => Promise<void>;
-  onToggle: (taskId: string) => Promise<void>;
-  onAction: (taskId: string, operation: "cancel" | "retry" | "regenerate" | "delete") => Promise<void>;
-}) {
-  return (
-    <section className="panel history-panel" aria-labelledby="history-title">
-      <header className="panel-head">
-        <div className="panel-title">
-          <span className="step-number">03</span>
-          <div><h2 id="history-title">合成任务</h2><p>按顺序生成，可取消和续跑</p></div>
-        </div>
-        <button className="button button-secondary" type="button" onClick={() => void onRefresh()}><RotateCcw size={17} />刷新</button>
-      </header>
-      {error && <div className="message message-error history-message" role="alert">{error}</div>}
-      {!tasks.length && !error && <div className="empty-history"><ListMusic size={24} /><p>还没有合成任务。</p></div>}
-      <div className="task-list">
-        {tasks.map((task) => {
-          const active = task.status === "queued" || task.status === "running";
-          const detail = expandedTasks[task.id];
-          return (
-            <article className="task-card" key={task.id}>
-              <div className="task-card-head">
-                <div><h3>{task.title}</h3><p>{task.completed_segments} / {task.total_segments} 个朗读段</p></div>
-                <span className={`status-pill status-${task.status}`}>{statusLabel(task.status)}</span>
-              </div>
-              <progress max="100" value={task.progress} aria-label={`${task.title}进度`}>{task.progress}%</progress>
-              <div className="task-meta"><span>{task.progress}% · {remainingLabel(task)}</span><time>{formatTime(task.updated_at)}</time></div>
-              {task.error && <p className="task-error">{task.error}</p>}
-              <div className="task-actions">
-                <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
-                {active && <button type="button" onClick={() => void onAction(task.id, "cancel")}>取消</button>}
-                {(task.status === "failed" || task.status === "cancelled") && (
-                  <button type="button" onClick={() => void onAction(task.id, "retry")}><RotateCcw size={15} />重试</button>
-                )}
-                {task.status === "completed" && (
-                  <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={15} />重新生成</button>
-                )}
-                {!active && <button type="button" className="danger-action" onClick={() => void onAction(task.id, "delete")}><Trash2 size={15} />删除</button>}
-              </div>
-              {detail && (
-                <ol className="segment-list">
-                  {detail.segments.map((segment) => (
-                    <li key={segment.position}>
-                      <span><strong>{String(segment.position).padStart(2, "0")}</strong>{segment.text}</span>
-                      {segment.audio_ready ? (
-                        <a href={segmentAudioUrl(task.id, segment.position)} download><Download size={15} />下载</a>
-                      ) : <small>{statusLabel(segment.status)}</small>}
-                    </li>
-                  ))}
-                </ol>
-              )}
-            </article>
-          );
-        })}
-      </div>
-    </section>
   );
 }
 
@@ -491,26 +357,8 @@ function voiceLabel(voice: Voice): string {
   return `${name}${voice.locale ? ` · ${voice.locale}` : ""}${gender ? ` · ${gender}` : ""}${status}`;
 }
 
-function statusLabel(status: TaskStatus): string {
-  return { queued: "等待中", running: "生成中", completed: "已完成", failed: "失败", cancelled: "已取消" }[status];
-}
-
 function messageFrom(reason: unknown): string {
   return reason instanceof Error ? reason.message : "操作失败，请稍后重试。";
-}
-
-function formatTime(value: string): string {
-  const date = new Date(value);
-  return Number.isNaN(date.getTime()) ? "" : date.toLocaleString("zh-CN", { hour12: false });
-}
-
-function remainingLabel(task: TaskSummary): string {
-  if (task.status === "queued") return "等待前序任务";
-  if (task.status !== "running" || task.progress <= 0) return statusLabel(task.status);
-  const started = new Date(task.created_at).getTime();
-  const elapsedSeconds = Math.max(1, (Date.now() - started) / 1_000);
-  const remainingSeconds = Math.max(1, Math.round(elapsedSeconds * (100 - task.progress) / task.progress));
-  return `约剩 ${remainingSeconds} 秒`;
 }
 
 function draftId(): string {

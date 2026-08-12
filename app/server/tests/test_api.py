@@ -374,3 +374,51 @@ def test_task_timeout_becomes_recoverable_failure(tmp_path: Path) -> None:
         failed = wait_for_task(client, created["id"], {"failed"})
         assert failed["status"] == "failed"
         assert failed["error"] == "在线朗读超时，请检查网络后重试。"
+
+
+def test_unexpected_task_failure_does_not_stop_following_tasks(
+    tmp_path: Path, monkeypatch
+) -> None:
+    provider = FakeProvider()
+    output_root = tmp_path / "audio"
+    original_mkdir = Path.mkdir
+    failed_once = False
+
+    def flaky_mkdir(path: Path, *args, **kwargs) -> None:
+        nonlocal failed_once
+        if output_root in path.parents and not failed_once:
+            failed_once = True
+            raise OSError("disk unavailable")
+        original_mkdir(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "mkdir", flaky_mkdir)
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=output_root,
+    )
+
+    with TestClient(app) as client:
+        first = client.post(
+            "/api/tasks",
+            json={
+                "title": "写入失败",
+                "text": "第一个任务。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+        second = client.post(
+            "/api/tasks",
+            json={
+                "title": "继续处理",
+                "text": "第二个任务。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+
+        failed = wait_for_task(client, first["id"], {"failed"})
+        completed = wait_for_task(client, second["id"], {"completed", "failed"})
+
+        assert failed["status"] == "failed"
+        assert failed["error"] == "本地任务处理失败，请检查存储空间后重试。"
+        assert completed["status"] == "completed"
