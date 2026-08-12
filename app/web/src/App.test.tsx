@@ -51,6 +51,12 @@ function taskResponse(body: Record<string, unknown>) {
   };
 }
 
+async function waitForVoicePicker() {
+  const trigger = await screen.findByRole("button", { name: "音色" });
+  await waitFor(() => expect(trigger).toBeEnabled());
+  return trigger;
+}
+
 describe("方案一基础用户流程", () => {
   beforeEach(() => {
     localStorage.clear();
@@ -84,12 +90,13 @@ describe("方案一基础用户流程", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    expect(await screen.findByRole("option", { name: /晓晓/ })).toBeInTheDocument();
+    const voicePicker = await waitForVoicePicker();
     const generate = screen.getByRole("button", { name: "生成 MP3" });
     expect(generate).toBeDisabled();
 
     await user.type(screen.getByLabelText("朗读文本"), "这是一段测试文字。");
-    await user.selectOptions(screen.getByLabelText("音色"), "zh-CN-YunxiNeural");
+    await user.click(voicePicker);
+    await user.click(screen.getByRole("option", { name: /云希/ }));
     fireEvent.change(screen.getByLabelText("语速"), { target: { value: "12" } });
     await user.click(generate);
 
@@ -107,7 +114,7 @@ describe("方案一基础用户流程", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await screen.findByRole("option", { name: /晓晓/ });
+    await waitForVoicePicker();
     await user.type(screen.getByLabelText("朗读文本"), "试听这一句话。");
     await user.click(screen.getByRole("button", { name: "试听当前文档" }));
 
@@ -126,7 +133,7 @@ describe("方案一基础用户流程", () => {
     const user = userEvent.setup();
     render(<App />);
 
-    await screen.findByRole("option", { name: /晓晓/ });
+    await waitForVoicePicker();
     await user.type(screen.getByLabelText("朗读文本"), "会失败的测试文字。");
     await user.click(screen.getByRole("button", { name: "生成 MP3" }));
 
@@ -156,14 +163,16 @@ describe("方案一基础用户流程", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("暂时无法加载音色。");
     await user.click(screen.getByRole("button", { name: "重新加载音色" }));
 
-    expect(await screen.findByRole("option", { name: "晓晓 · zh-CN · 女声" })).toBeInTheDocument();
+    const voicePicker = await waitForVoicePicker();
+    await user.click(voicePicker);
+    expect(await screen.findByRole("option", { name: /晓晓.*普通话.*女声/ })).toBeInTheDocument();
     expect(screen.queryByText("暂时无法加载音色。")).not.toBeInTheDocument();
   });
 
   it("文件导入失败时清除上一次成功提示", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("option", { name: /晓晓/ });
+    await waitForVoicePicker();
     const input = screen.getByLabelText("导入 TXT / MD");
     const goodFile = new File(["第一份内容"], "good.txt", { type: "text/plain" });
     Object.defineProperty(goodFile, "text", { value: vi.fn().mockResolvedValue("第一份内容") });
@@ -181,7 +190,7 @@ describe("方案一基础用户流程", () => {
   it("可以批量导入 TXT 和 MD 并为每个文档创建合成任务", async () => {
     const user = userEvent.setup();
     render(<App />);
-    await screen.findByRole("option", { name: /晓晓/ });
+    await waitForVoicePicker();
     const input = screen.getByLabelText("导入 TXT / MD");
     const first = new File(["甲文内容。"], "甲.txt", { type: "text/plain" });
     const second = new File(["乙文内容。"], "乙.md", { type: "text/markdown" });
@@ -241,8 +250,9 @@ describe("方案一基础用户流程", () => {
     }));
     render(<App />);
 
-    await screen.findByRole("option", { name: /云希/ });
-    expect(screen.getByLabelText("音色")).toHaveValue("zh-CN-YunxiNeural");
+    const voicePicker = await waitForVoicePicker();
+    expect(voicePicker).toHaveAttribute("data-value", "zh-CN-YunxiNeural");
+    expect(voicePicker).toHaveTextContent("云希");
     expect(screen.getByLabelText("语速")).toHaveValue("15");
     fireEvent.click(screen.getByRole("button", { name: /更多声音设置/ }));
     expect(screen.getByLabelText("音调")).toHaveValue("-3");

@@ -6,6 +6,8 @@ import {
   ChevronDown,
   Download,
   FileAudio,
+  History,
+  LayoutDashboard,
   LoaderCircle,
   Play,
   Plus,
@@ -30,6 +32,7 @@ import { messageFrom } from "./errors";
 import { HistoryWorkspace } from "./HistoryWorkspace";
 import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
+import { VoicePicker } from "./VoicePicker";
 
 type Action = "idle" | "preview" | "synthesize";
 type ActiveView = "workspace" | "history";
@@ -38,15 +41,6 @@ type Preset = Pick<SynthesisSettings, "voice" | "rate" | "pitch" | "volume">;
 
 const MAX_TEXT_LENGTH = 20_000;
 const PRESET_KEY = "voice-studio-preset";
-const CHINESE_VOICE_NAMES: Record<string, string> = {
-  "zh-CN-XiaoxiaoNeural": "晓晓",
-  "zh-CN-XiaoyiNeural": "晓伊",
-  "zh-CN-YunjianNeural": "云健",
-  "zh-CN-YunxiNeural": "云希",
-  "zh-CN-YunxiaNeural": "云夏",
-  "zh-CN-YunyangNeural": "云扬",
-};
-
 let nextDraftId = 1;
 
 export default function App() {
@@ -243,8 +237,12 @@ export default function App() {
           <span className="brand-copy"><strong>朗读工作台</strong><small>本地文字转语音</small></span>
         </a>
         <nav className="view-switcher" aria-label="主要视图">
-          <button className={activeView === "workspace" ? "active" : ""} type="button" onClick={() => setActiveView("workspace")}>工作台</button>
-          <button className={activeView === "history" ? "active" : ""} type="button" onClick={() => setActiveView("history")}>历史任务</button>
+          <button className={activeView === "workspace" ? "active" : ""} type="button" aria-label="工作台" aria-current={activeView === "workspace" ? "page" : undefined} onClick={() => setActiveView("workspace")}>
+            <LayoutDashboard size={14} aria-hidden="true" /><span>工作台</span><small aria-hidden="true">01</small>
+          </button>
+          <button className={activeView === "history" ? "active" : ""} type="button" aria-label="历史任务" aria-current={activeView === "history" ? "page" : undefined} onClick={() => setActiveView("history")}>
+            <History size={14} aria-hidden="true" /><span>历史任务</span><small aria-hidden="true">02</small>
+          </button>
         </nav>
         <ServiceStatus ready={serviceReady} />
       </header>
@@ -307,17 +305,7 @@ export default function App() {
             </header>
 
             <div className="voice-controls">
-              <label className="field">
-                <span className="field-label">音色</span>
-                <span className="select-shell">
-                  <select value={voice} onChange={(event) => setVoice(event.target.value)} disabled={voicesLoading || voices.length === 0}>
-                    {voicesLoading && <option value="">正在加载中文音色…</option>}
-                    {!voicesLoading && voices.length === 0 && <option value="">暂无可用音色</option>}
-                    {voices.map((item) => <option value={item.short_name} key={item.short_name}>{voiceLabel(item)}</option>)}
-                  </select>
-                  {voicesLoading ? <LoaderCircle className="spin" size={17} /> : <ChevronDown size={17} />}
-                </span>
-              </label>
+              <VoicePicker voices={voices} value={voice} loading={voicesLoading} onChange={setVoice} />
 
               {voicesError && (
                 <div className="message message-error voice-error" role="alert">
@@ -396,13 +384,6 @@ function RangeField({ label, value, unit, min, max, onChange }: { label: string;
       <span className="range-hints"><span>较低</span><span>默认</span><span>较高</span></span>
     </label>
   );
-}
-
-function voiceLabel(voice: Voice): string {
-  const gender = voice.gender === "Female" ? "女声" : voice.gender === "Male" ? "男声" : "";
-  const status = voice.status === "GA" ? "" : ` · ${voice.status}`;
-  const name = CHINESE_VOICE_NAMES[voice.short_name] ?? voice.friendly_name;
-  return `${name}${voice.locale ? ` · ${voice.locale}` : ""}${gender ? ` · ${gender}` : ""}${status}`;
 }
 
 function draftId(): string {

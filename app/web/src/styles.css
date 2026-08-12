@@ -38,8 +38,10 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.5; }
 .service-status { display: flex; align-items: center; gap: 0.4rem; color: var(--muted); font-size: 0.72rem; }
 .service-status strong { color: #244a43; }
 .view-switcher { display: flex; gap: 0.15rem; padding: 0.18rem; border: 1px solid var(--border); border-radius: 0.4rem; background: var(--surface); }
-.view-switcher button { min-height: 1.85rem; padding: 0.25rem 0.6rem; border: 0; border-radius: 0.28rem; background: transparent; color: var(--text-soft); font-size: 0.7rem; font-weight: 700; cursor: pointer; }
+.view-switcher button { min-height: 1.85rem; padding: 0.25rem 0.52rem; display: flex; align-items: center; gap: 0.35rem; border: 0; border-radius: 0.28rem; background: transparent; color: var(--text-soft); font-size: 0.7rem; font-weight: 700; cursor: pointer; }
 .view-switcher button.active { background: var(--primary-soft); color: var(--primary); }
+.view-switcher button small { min-width: 1.15rem; padding: 0.08rem 0.25rem; border-radius: 1rem; color: #788580; background: #eef2f0; font-size: 0.52rem; font-variant-numeric: tabular-nums; }
+.view-switcher button.active small { color: #0f665f; background: #cfe8e1; }
 .service-status > i { width: 0.5rem; height: 0.5rem; border-radius: 50%; background: var(--danger); box-shadow: 0 0 0 0.18rem color-mix(in srgb, var(--danger), transparent 86%); }
 .service-status[data-ready="true"] > i { background: var(--success); box-shadow: 0 0 0 0.18rem color-mix(in srgb, var(--success), transparent 86%); }
 .main { width: min(100% - 2rem, 76rem); margin: auto; padding-block: 0.75rem 2rem; }
@@ -81,9 +83,27 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.5; }
 .field { display: grid; gap: 0.5rem; }
 .field-label-split { display: flex; justify-content: space-between; gap: 0.75rem; }
 .field output { color: var(--primary); font-family: "SFMono-Regular", Consolas, monospace; }
-.select-shell { position: relative; display: block; }
-.select-shell select { width: 100%; min-height: 2.55rem; appearance: none; padding: 0.5rem 2.5rem 0.5rem 0.65rem; border: 1px solid var(--border-strong); border-radius: 0.4rem; background: var(--surface); color: var(--text); cursor: pointer; }
-.select-shell svg { position: absolute; inset-inline-end: 0.75rem; inset-block-start: 50%; transform: translateY(-50%); pointer-events: none; }
+.voice-field { position: relative; z-index: 4; }
+.voice-picker-trigger { width: 100%; min-height: 3rem; padding: 0.42rem 0.55rem; display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 0.55rem; border: 1px solid var(--border-strong); border-radius: 0.42rem; color: var(--text); background: var(--surface); text-align: left; cursor: pointer; }
+.voice-picker-trigger:not(:disabled):hover, .voice-picker-trigger[aria-expanded="true"] { border-color: var(--primary); box-shadow: 0 0 0 2px color-mix(in srgb, var(--primary), transparent 90%); }
+.voice-avatar { width: 1.8rem; height: 1.8rem; display: grid; place-items: center; flex: none; border-radius: 0.35rem; color: #0f665f; background: var(--primary-soft); font-size: 0.7rem; font-style: normal; font-weight: 800; }
+.voice-current { min-width: 0; display: grid; gap: 0.08rem; }
+.voice-current strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.75rem; }
+.voice-current small { color: var(--muted); font-size: 0.58rem; font-weight: 500; }
+.voice-tone { color: var(--muted); font-size: 0.58rem; }
+.voice-picker-trigger > svg { color: var(--muted); transition: transform 150ms ease; }
+.voice-picker-trigger > svg.rotate { transform: rotate(180deg); }
+.voice-picker-menu { width: 100%; position: absolute; z-index: 12; top: calc(100% + 0.35rem); left: 0; overflow: hidden; border: 1px solid #cbd5d1; border-radius: 0.55rem; background: var(--surface); box-shadow: 0 0.9rem 2.2rem rgba(20, 39, 33, 0.16); }
+.voice-picker-menu > header { padding: 0.65rem 0.7rem 0.45rem; display: flex; align-items: center; justify-content: space-between; color: #41504b; font-size: 0.62rem; }
+.voice-picker-menu > header small { color: #89948f; }
+.voice-option-list { padding: 0.3rem; display: grid; gap: 0.16rem; }
+.voice-option-list button { width: 100%; min-height: 3.1rem; padding: 0.42rem; display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; gap: 0.5rem; border: 0; border-radius: 0.35rem; color: #2a3934; background: transparent; text-align: left; cursor: pointer; }
+.voice-option-list button:hover, .voice-option-list button[aria-selected="true"] { background: #eef7f4; }
+.voice-option-list button > span:not(.voice-avatar) { min-width: 0; display: grid; gap: 0.08rem; }
+.voice-option-list button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 0.72rem; }
+.voice-option-list button small { color: var(--muted); font-size: 0.55rem; font-weight: 500; }
+.voice-option-list button em { color: var(--muted); font-size: 0.55rem; font-style: normal; }
+.voice-option-list button > svg { color: var(--primary); }
 .field input[type="range"] { width: 100%; min-height: 2.75rem; margin: 0; accent-color: var(--primary); cursor: pointer; }
 .range-hints { display: flex; justify-content: space-between; color: var(--muted); font-size: 0.6875rem; }
 .disclosure { width: 100%; min-height: 2.75rem; padding: 0; display: grid; grid-template-columns: auto 1fr auto; align-items: center; gap: 0.5rem; border: 0; background: transparent; color: var(--text-soft); text-align: left; cursor: pointer; }
@@ -197,6 +217,10 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.5; }
   .file-button { width: 2.2rem; padding: 0; font-size: 0; }
   .file-button svg { width: 18px; height: 18px; }
   .editor-head-actions { width: 100%; justify-content: flex-end; }
+  .view-switcher button { padding-inline: 0.42rem; }
+  .view-switcher button svg { display: none; }
+  .voice-tone { display: none; }
+  .voice-picker-trigger { grid-template-columns: auto 1fr auto; }
   .task-card-head { gap: 0.5rem; }
   .segment-list li { display: grid; gap: 0.35rem; }
 }
@@ -210,7 +234,7 @@ button:disabled, select:disabled { cursor: not-allowed; opacity: 0.5; }
 }
 
 @media (pointer: coarse) {
-  .button, .disclosure, select, .sort-button { min-height: 2.75rem; }
+  .button, .disclosure, select, .sort-button, .voice-picker-trigger { min-height: 2.75rem; }
 }
 
 @media (prefers-reduced-motion: reduce) {
