@@ -1,5 +1,5 @@
 import { type ReactNode } from "react";
-import { Download, ListMusic, RotateCcw, Trash2 } from "lucide-react";
+import { Download, FileAudio, ListMusic, RotateCcw, Trash2 } from "lucide-react";
 
 import { fullAudioUrl, segmentAudioUrl, type TaskDetail, type TaskStatus, type TaskSummary } from "./api";
 import type { TaskOperation } from "./useTaskHistory";
@@ -18,6 +18,8 @@ export function TaskHistory({
   selectedTaskIds = [],
   onSelectionChange,
   confirmDelete = false,
+  compact = false,
+  selectionEnabled = false,
 }: {
   tasks: TaskSummary[];
   error: string;
@@ -32,9 +34,11 @@ export function TaskHistory({
   selectedTaskIds?: string[];
   onSelectionChange?: (taskId: string, selected: boolean) => void;
   confirmDelete?: boolean;
+  compact?: boolean;
+  selectionEnabled?: boolean;
 }) {
   return (
-    <section className="panel history-panel" aria-labelledby="history-title">
+    <section className={`panel history-panel${compact ? " task-history-compact" : ""}`} aria-labelledby="history-title">
       <header className="panel-head">
         <div className="panel-title">
           <span className="step-number">03</span>
@@ -47,7 +51,8 @@ export function TaskHistory({
       </header>
       {error && <div className="message message-error history-message" role="alert">{error}</div>}
       {!tasks.length && !error && <div className="empty-history"><ListMusic size={24} /><p>{emptyLabel}</p></div>}
-      <div className="task-list">
+      {compact && tasks.length > 0 && <div className="compact-task-columns" aria-hidden="true"><span /><span>文件名</span><span>状态</span><span>生成时间</span><span>操作</span></div>}
+      <div className={`task-list${compact ? " task-list-compact" : ""}`}>
         {tasks.map((task) => (
           <TaskCard
             key={task.id}
@@ -58,6 +63,8 @@ export function TaskHistory({
             onToggle={onToggle}
             onAction={onAction}
             confirmDelete={confirmDelete}
+            compact={compact}
+            selectionEnabled={selectionEnabled}
           />
         ))}
       </div>
@@ -73,6 +80,8 @@ function TaskCard({
   onToggle,
   onAction,
   confirmDelete,
+  compact,
+  selectionEnabled,
 }: {
   task: TaskSummary;
   detail?: TaskDetail;
@@ -81,13 +90,40 @@ function TaskCard({
   onToggle: (taskId: string) => Promise<void>;
   onAction: (taskId: string, operation: TaskOperation) => Promise<void>;
   confirmDelete: boolean;
+  compact: boolean;
+  selectionEnabled: boolean;
 }) {
   const active = task.status === "queued" || task.status === "running";
-  const selectable = task.status === "completed" && task.merge_status === "ready";
+  const selectable = (task.status === "completed" && task.merge_status === "ready") || (
+    selectionEnabled && !active && task.merge_status !== "merging"
+  );
   const remove = () => {
     if (confirmDelete && !window.confirm(`永久删除“${task.title}”及其本地音频？此操作不可恢复。`)) return;
     void onAction(task.id, "delete");
   };
+  if (compact) {
+    return (
+      <article className={`task-card compact-task-card${selected ? " task-card-selected" : ""}`}>
+        <div className="compact-task-row">
+          {selectable && onSelectionChange ? (
+            <input type="checkbox" aria-label={`选择 ${task.title}`} checked={selected} onChange={(event) => onSelectionChange(task.id, event.target.checked)} />
+          ) : <span />}
+          <div className="compact-task-file"><span><FileAudio size={16} /></span><div><h3>{task.title}</h3><p>{task.completed_segments} / {task.total_segments} 个朗读段 · {remainingLabel(task)}</p></div></div>
+          <span className={`status-pill status-${task.status}`}>{statusLabel(task.status)}</span>
+          <time>{formatTime(task.updated_at)}</time>
+          <div className="compact-task-actions">
+            {task.merge_status === "ready" && <a href={fullAudioUrl(task.id)} download aria-label={`下载 ${task.title}`}><Download size={15} /></a>}
+            <button type="button" onClick={() => void onToggle(task.id)}>{detail ? "收起朗读段" : "查看朗读段"}</button>
+            {task.status === "completed" && <button type="button" onClick={() => void onAction(task.id, "regenerate")}><RotateCcw size={14} />重新生成</button>}
+            {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={remove}><Trash2 size={14} />删除</button>}
+          </div>
+        </div>
+        {task.error && <p className="task-error">{task.error}</p>}
+        {task.merge_error && <p className="task-error">{task.merge_error}</p>}
+        {detail && <SegmentList taskId={task.id} detail={detail} />}
+      </article>
+    );
+  }
   return (
     <article className={`task-card${selected ? " task-card-selected" : ""}`}>
       <div className="task-card-head">
@@ -133,19 +169,23 @@ function TaskCard({
         )}
         {!active && task.merge_status !== "merging" && <button type="button" className="danger-action" onClick={remove}><Trash2 size={15} />删除</button>}
       </div>
-      {detail && (
-        <ol className="segment-list">
-          {detail.segments.map((segment) => (
-            <li key={segment.position}>
-              <span><strong>{String(segment.position).padStart(2, "0")}</strong>{segment.text}</span>
-              {segment.audio_ready ? (
-                <a href={segmentAudioUrl(task.id, segment.position)} download><Download size={15} />下载</a>
-              ) : <small>{statusLabel(segment.status)}</small>}
-            </li>
-          ))}
-        </ol>
-      )}
+      {detail && <SegmentList taskId={task.id} detail={detail} />}
     </article>
+  );
+}
+
+function SegmentList({ taskId, detail }: { taskId: string; detail: TaskDetail }) {
+  return (
+    <ol className="segment-list">
+      {detail.segments.map((segment) => (
+        <li key={segment.position}>
+          <span><strong>{String(segment.position).padStart(2, "0")}</strong>{segment.text}</span>
+          {segment.audio_ready ? (
+            <a href={segmentAudioUrl(taskId, segment.position)} download><Download size={15} />下载</a>
+          ) : <small>{statusLabel(segment.status)}</small>}
+        </li>
+      ))}
+    </ol>
   );
 }
 

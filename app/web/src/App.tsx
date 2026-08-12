@@ -74,8 +74,6 @@ export default function App() {
 
   const activeDocument = documents.find((item) => item.id === activeDocumentId) ?? documents[0];
   const readyDocuments = documents.filter((item) => item.text.trim());
-  const totalCharacters = documents.reduce((total, item) => total + item.text.length, 0);
-  const estimatedSeconds = totalCharacters ? Math.max(1, Math.ceil(totalCharacters / 6)) : 0;
 
   const loadVoices = useCallback(async () => {
     setVoicesLoading(true);
@@ -240,9 +238,9 @@ export default function App() {
   return (
     <div className="app-page">
       <header className="topbar">
-        <a className="brand" href="#main-content" aria-label="声笺首页">
-          <span className="brand-icon"><AudioLines size={20} aria-hidden="true" /></span>
-          <span>声笺</span>
+        <a className="brand" href="#main-content" aria-label="朗读工作台首页">
+          <span className="brand-icon"><AudioLines size={18} aria-hidden="true" /></span>
+          <span className="brand-copy"><strong>朗读工作台</strong><small>本地文字转语音</small></span>
         </a>
         <nav className="view-switcher" aria-label="主要视图">
           <button className={activeView === "workspace" ? "active" : ""} type="button" onClick={() => setActiveView("workspace")}>工作台</button>
@@ -253,19 +251,6 @@ export default function App() {
 
       <main className="main" id="main-content">
         {activeView === "workspace" ? <>
-        <section className="intro" aria-labelledby="page-title">
-          <div>
-            <p className="eyebrow">本地文字转语音</p>
-            <h1 id="page-title">把文档排成可靠的声音任务。</h1>
-          </div>
-          <dl className="task-summary" aria-label="当前输入集合">
-            <div><dt>文档</dt><dd>{readyDocuments.length ? `${readyDocuments.length} 篇` : "未输入"}</dd></div>
-            <div><dt>字数</dt><dd>{totalCharacters.toLocaleString()}</dd></div>
-            <div><dt>预计时长</dt><dd>{estimatedSeconds ? `${estimatedSeconds} 秒` : "—"}</dd></div>
-            <div><dt>历史任务</dt><dd>{taskHistory.tasks.length}</dd></div>
-          </dl>
-        </section>
-
         <div className="workspace">
           <section className="panel editor-panel" aria-labelledby="input-title">
             <header className="panel-head">
@@ -317,7 +302,7 @@ export default function App() {
             <header className="panel-head panel-head-simple">
               <div className="panel-title">
                 <span className="step-number">02</span>
-                <div><h2 id="voice-title">设置语音预设</h2><p>会自动保存最近一次设置</p></div>
+                <div><h2 id="voice-title">语音预设</h2><p>最近一次设置会自动保存</p></div>
               </div>
             </header>
 
@@ -399,8 +384,8 @@ export default function App() {
 }
 
 function ServiceStatus({ ready }: { ready: boolean | null }) {
-  const label = ready === null ? "正在连接本地服务" : ready ? "本地服务已连接" : "本地服务未连接";
-  return <div className="service-status" data-ready={ready === true} role="status"><span aria-hidden="true" />{label}</div>;
+  const status = ready === null ? "连接中" : ready ? "已连接" : "未连接";
+  return <div className="service-status" data-ready={ready === true} role="status"><i aria-hidden="true" /><span>本地服务</span><strong>{status}</strong></div>;
 }
 
 function RangeField({ label, value, unit, min, max, onChange }: { label: string; value: number; unit: string; min: number; max: number; onChange: (value: number) => void }) {

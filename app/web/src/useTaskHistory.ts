@@ -85,7 +85,21 @@ export function useTaskHistory({
     }
   }, [refresh]);
 
-  return { tasks, error, expandedTasks, refresh, toggle, runAction };
+  const deleteMany = useCallback(async (taskIds: string[]) => {
+    setError("");
+    const results = await Promise.allSettled(taskIds.map((taskId) => deleteTask(taskId)));
+    const failedIds = taskIds.filter((_, index) => results[index].status === "rejected");
+    const deletedIds = taskIds.filter((_, index) => results[index].status === "fulfilled");
+    setExpandedTasks((current) => deletedIds.reduce(withoutTask, current));
+    await refresh();
+    if (failedIds.length) {
+      const firstFailure = results.find((result) => result.status === "rejected");
+      setError(firstFailure?.status === "rejected" ? messageFrom(firstFailure.reason) : "部分历史任务删除失败。");
+    }
+    return { deletedCount: deletedIds.length, failedIds };
+  }, [refresh]);
+
+  return { tasks, error, expandedTasks, refresh, toggle, runAction, deleteMany };
 }
 
 function withoutTask(

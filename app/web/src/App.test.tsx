@@ -464,7 +464,7 @@ describe("方案一基础用户流程", () => {
     expect(screen.getByText("至少选择 2 条完整音频才能合并。")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "合并并下载" })).toBeDisabled();
     await user.click(screen.getByRole("checkbox", { name: "选择 第一条" }));
-    await user.click(await screen.findByRole("button", { name: "全选可用音频" }));
+    await user.click(await screen.findByRole("button", { name: "全选" }));
     expect(screen.getByRole("checkbox", { name: "选择 第一条" })).toBeChecked();
     expect(screen.getByRole("checkbox", { name: "选择 第二条" })).toBeChecked();
     await user.click(screen.getByRole("button", { name: "上移 第二条" }));
@@ -505,7 +505,7 @@ describe("方案一基础用户流程", () => {
     render(<App />);
 
     await user.click(screen.getByRole("button", { name: "历史任务" }));
-    await user.click(await screen.findByRole("button", { name: "全选可用音频" }));
+    await user.click(await screen.findByRole("button", { name: "全选" }));
     await user.click(screen.getByRole("button", { name: "按文件名排序" }));
     await user.click(screen.getByRole("button", { name: "合并并下载" }));
 
@@ -571,6 +571,47 @@ describe("方案一基础用户流程", () => {
     await user.click(screen.getByRole("button", { name: "删除" }));
     expect(confirm).toHaveBeenCalledWith("永久删除“待删除历史”及其本地音频？此操作不可恢复。");
     expect(vi.mocked(fetch).mock.calls.some(([url, init]) => String(url) === "/api/tasks/archived-delete" && init?.method === "DELETE")).toBe(false);
+  });
+
+  it("历史任务可以全选并批量删除", async () => {
+    let archivedTasks = ["第一条历史", "第二条历史"].map((title, index) => ({
+      ...taskResponse({ title, text: `${title}内容。`, voice: "zh-CN-XiaoxiaoNeural" }),
+      id: `batch-delete-${index + 1}`,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+      archived_at: "2026-08-12T09:00:00+00:00",
+    }));
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse([]);
+      if (url === "/api/tasks?archived=true") return jsonResponse(archivedTasks);
+      if (url.startsWith("/api/tasks/batch-delete-") && init?.method === "DELETE") {
+        archivedTasks = archivedTasks.filter((task) => `/api/tasks/${task.id}` !== url);
+        return new Response(null, { status: 204 });
+      }
+      return jsonResponse({});
+    });
+    const confirm = vi.spyOn(window, "confirm").mockReturnValue(true);
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    expect(await screen.findByText("第一条历史")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "全选" }));
+    expect(screen.getByRole("checkbox", { name: "选择 第一条历史" })).toBeChecked();
+    expect(screen.getByRole("checkbox", { name: "选择 第二条历史" })).toBeChecked();
+    await user.click(screen.getByRole("button", { name: "批量删除（2）" }));
+
+    expect(confirm).toHaveBeenCalledWith("永久删除已选择的 2 个历史任务及其本地音频？此操作不可恢复。");
+    await waitFor(() => {
+      expect(screen.queryByText("第一条历史")).not.toBeInTheDocument();
+      expect(screen.queryByText("第二条历史")).not.toBeInTheDocument();
+    });
+    expect(screen.getByText("已删除 2 个历史任务。")).toBeInTheDocument();
   });
 
   it("展开的朗读段会随任务轮询更新", async () => {
