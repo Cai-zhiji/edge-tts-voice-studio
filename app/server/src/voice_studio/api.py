@@ -22,10 +22,13 @@ def create_app(
     provider: Optional[TtsProvider] = None,
     database_path: Path = Path("app/server/data/voice-studio.db"),
     output_root: Path = Path("app/server/data/audio"),
+    segment_timeout_seconds: float = 90,
 ) -> FastAPI:
     active_provider = provider or EdgeTtsProvider()
     repository = TaskRepository(database_path)
-    task_manager = TaskManager(repository, active_provider, output_root)
+    task_manager = TaskManager(
+        repository, active_provider, output_root, segment_timeout_seconds
+    )
 
     @asynccontextmanager
     async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
@@ -33,7 +36,7 @@ def create_app(
         yield
         await task_manager.stop()
 
-    app = FastAPI(title="声笺本地服务", version="0.2.0", lifespan=lifespan)
+    app = FastAPI(title="声笺本地服务", version="0.3.0", lifespan=lifespan)
     app.add_middleware(
         CORSMiddleware,
         allow_origins=["http://127.0.0.1:5173", "http://localhost:5173"],
@@ -107,6 +110,15 @@ def create_app(
             raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
         except InvalidTaskStateError as error:
             raise HTTPException(status_code=409, detail=str(error)) from error
+
+    @app.post(
+        "/api/tasks/{task_id}/regenerate", response_model=TaskDetail, status_code=202
+    )
+    async def regenerate_task(task_id: str) -> TaskDetail:
+        try:
+            return await task_manager.regenerate(task_id)
+        except TaskNotFoundError as error:
+            raise HTTPException(status_code=404, detail="未找到这个合成任务。") from error
 
     @app.delete("/api/tasks/{task_id}", status_code=204)
     async def delete_task(task_id: str) -> Response:

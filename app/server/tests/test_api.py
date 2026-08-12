@@ -319,3 +319,58 @@ def test_task_history_audio_and_delete_survive_service_restart(tmp_path: Path) -
         assert response.status_code == 204
         assert client.get(f"/api/tasks/{task_id}").status_code == 404
         assert not (output_root / task_id).exists()
+
+
+def test_completed_task_can_be_regenerated_as_new_history_item(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+    )
+
+    with TestClient(app) as client:
+        original = client.post(
+            "/api/tasks",
+            json={
+                "title": "再次生成",
+                "text": "保留原任务。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+                "rate": 6,
+            },
+        ).json()
+        wait_for_task(client, original["id"], {"completed"})
+
+        response = client.post(f"/api/tasks/{original['id']}/regenerate")
+
+        assert response.status_code == 202
+        regenerated = wait_for_task(client, response.json()["id"], {"completed"})
+        assert regenerated["id"] != original["id"]
+        assert regenerated["title"] == "再次生成"
+        assert regenerated["rate"] == 6
+        assert len(client.get("/api/tasks").json()) == 2
+
+
+def test_task_timeout_becomes_recoverable_failure(tmp_path: Path) -> None:
+    provider = FakeProvider()
+    provider.delay = 0.05
+    app = create_app(
+        provider,
+        database_path=tmp_path / "voice-studio.db",
+        output_root=tmp_path / "audio",
+        segment_timeout_seconds=0.01,
+    )
+
+    with TestClient(app) as client:
+        created = client.post(
+            "/api/tasks",
+            json={
+                "title": "超时任务",
+                "text": "这次生成会超时。",
+                "voice": "zh-CN-XiaoxiaoNeural",
+            },
+        ).json()
+
+        failed = wait_for_task(client, created["id"], {"failed"})
+        assert failed["status"] == "failed"
+        assert failed["error"] == "在线朗读超时，请检查网络后重试。"

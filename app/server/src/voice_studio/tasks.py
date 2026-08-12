@@ -302,11 +302,16 @@ class TaskRepository:
 
 class TaskManager:
     def __init__(
-        self, repository: TaskRepository, provider: TtsProvider, output_root: Path
+        self,
+        repository: TaskRepository,
+        provider: TtsProvider,
+        output_root: Path,
+        segment_timeout_seconds: float = 90,
     ) -> None:
         self.repository = repository
         self.provider = provider
         self.output_root = output_root
+        self.segment_timeout_seconds = segment_timeout_seconds
         self._queue: asyncio.Queue[str] | None = None
         self._worker: asyncio.Task[None] | None = None
 
@@ -334,6 +339,19 @@ class TaskManager:
         task = self.repository.retry(task_id)
         await self._active_queue().put(task.id)
         return task
+
+    async def regenerate(self, task_id: str) -> TaskDetail:
+        source = self.repository.get(task_id)
+        return await self.create(
+            TaskCreate(
+                title=source.title,
+                text=source.text,
+                voice=source.voice,
+                rate=source.rate,
+                pitch=source.pitch,
+                volume=source.volume,
+            )
+        )
 
     def delete(self, task_id: str) -> None:
         self.repository.delete(task_id)
@@ -369,15 +387,23 @@ class TaskManager:
                 return
             self.repository.set_segment_running(task_id, segment.position)
             try:
-                audio = await self.provider.synthesize(
-                    SynthesisRequest(
-                        text=segment.text,
-                        voice=task.voice,
-                        rate=task.rate,
-                        pitch=task.pitch,
-                        volume=task.volume,
-                    )
+                audio = await asyncio.wait_for(
+                    self.provider.synthesize(
+                        SynthesisRequest(
+                            text=segment.text,
+                            voice=task.voice,
+                            rate=task.rate,
+                            pitch=task.pitch,
+                            volume=task.volume,
+                        )
+                    ),
+                    timeout=self.segment_timeout_seconds,
                 )
+            except asyncio.TimeoutError:
+                message = "在线朗读超时，请检查网络后重试。"
+                self.repository.set_segment_failed(task_id, segment.position, message)
+                self.repository.set_task_status(task_id, "failed", message)
+                return
             except Exception as error:
                 message = (
                     str(error)

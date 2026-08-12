@@ -39,6 +39,7 @@ queued/running → cancelled → queued（重试）
 - `GET /api/tasks/{task_id}`：返回合成任务及朗读段明细。
 - `POST /api/tasks/{task_id}/cancel`：取消排队中或生成中的任务。
 - `POST /api/tasks/{task_id}/retry`：重新排队失败或取消的任务。
+- `POST /api/tasks/{task_id}/regenerate`：按历史参数创建一个新的合成任务。
 - `DELETE /api/tasks/{task_id}`：删除非活动任务及其分段音频。
 - `GET /api/tasks/{task_id}/segments/{position}/audio`：下载已完成朗读段的 MP3。
 
