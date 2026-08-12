@@ -109,15 +109,16 @@ export function HistoryWorkspace() {
           </div>
         </header>
         <div className="output-panel-body">
-          <div className="panel-actions">
+          <div className="output-selection-toolbar">
             <p className="selection-count">已选择 <strong>{selectedIds.length}</strong> 条完整音频</p>
             <button
-              className="button button-secondary"
+              className="sort-button"
               type="button"
+              aria-label="按文件名排序"
               disabled={selectedIds.length < 2}
               onClick={sortByFilename}
             >
-              <ArrowDownAZ size={17} />按文件名排序
+              <ArrowDownAZ size={16} />文件名排序
             </button>
           </div>
           {!selectedTasks.length ? (
