@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDown, ArrowUp, Check, Download, LoaderCircle, Merge } from "lucide-react";
+import { ArrowDown, ArrowDownAZ, ArrowUp, Check, Download, LoaderCircle, Merge } from "lucide-react";
 
 import { downloadBatch, mergeOutputs } from "./api";
 import { saveArtifact } from "./downloads";
@@ -8,6 +8,11 @@ import { TaskHistory } from "./TaskHistory";
 import { useTaskHistory } from "./useTaskHistory";
 
 type OutputAction = "idle" | "download" | "merge";
+
+const filenameCollator = new Intl.Collator("zh-CN", {
+  numeric: true,
+  sensitivity: "base",
+});
 
 export function HistoryWorkspace() {
   const history = useTaskHistory({ archived: true });
@@ -45,6 +50,13 @@ export function HistoryWorkspace() {
       [next[index], next[target]] = [next[target], next[index]];
       return next;
     });
+  };
+
+  const sortByFilename = () => {
+    const titleById = new Map(history.tasks.map((task) => [task.id, task.title]));
+    setSelectedIds((current) => [...current].sort((firstId, secondId) => (
+      filenameCollator.compare(titleById.get(firstId) ?? "", titleById.get(secondId) ?? "")
+    )));
   };
 
   const runOutputAction = async (nextAction: Exclude<OutputAction, "idle">) => {
@@ -97,7 +109,17 @@ export function HistoryWorkspace() {
           </div>
         </header>
         <div className="output-panel-body">
-          <p className="selection-count">已选择 <strong>{selectedIds.length}</strong> 条完整音频</p>
+          <div className="panel-actions">
+            <p className="selection-count">已选择 <strong>{selectedIds.length}</strong> 条完整音频</p>
+            <button
+              className="button button-secondary"
+              type="button"
+              disabled={selectedIds.length < 2}
+              onClick={sortByFilename}
+            >
+              <ArrowDownAZ size={17} />按文件名排序
+            </button>
+          </div>
           {!selectedTasks.length ? (
             <p className="output-empty">从左侧选择需要下载或合并的音频。</p>
           ) : (

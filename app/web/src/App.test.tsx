@@ -479,6 +479,42 @@ describe("方案一基础用户流程", () => {
     });
   });
 
+  it("历史任务可以按文件名自然顺序编排音频", async () => {
+    const archivedTasks = ["第10章.txt", "第2章.txt", "第1章.txt"].map((title, index) => ({
+      ...taskResponse({ title, text: `${title}内容。`, voice: "zh-CN-XiaoxiaoNeural" }),
+      id: `filename-${index + 1}`,
+      status: "completed",
+      progress: 100,
+      completed_segments: 1,
+      merge_status: "ready",
+      archived_at: "2026-08-12T09:00:00+00:00",
+    }));
+    vi.mocked(fetch).mockImplementation(async (input: RequestInfo | URL, init?: RequestInit) => {
+      const url = String(input);
+      if (url.includes("/api/health")) return jsonResponse({ status: "ok" });
+      if (url.includes("/api/voices")) return jsonResponse(voices);
+      if (url === "/api/tasks") return jsonResponse([]);
+      if (url === "/api/tasks?archived=true") return jsonResponse(archivedTasks);
+      if (url === "/api/outputs/merge" && init?.method === "POST") {
+        return new Response(new Blob(["merged"], { type: "audio/mpeg" }));
+      }
+      return jsonResponse({});
+    });
+    vi.spyOn(HTMLAnchorElement.prototype, "click").mockImplementation(() => {});
+    const user = userEvent.setup();
+    render(<App />);
+
+    await user.click(screen.getByRole("button", { name: "历史任务" }));
+    await user.click(await screen.findByRole("button", { name: "全选可用音频" }));
+    await user.click(screen.getByRole("button", { name: "按文件名排序" }));
+    await user.click(screen.getByRole("button", { name: "合并并下载" }));
+
+    const call = vi.mocked(fetch).mock.calls.find(([url]) => String(url) === "/api/outputs/merge");
+    expect(JSON.parse(String(call?.[1]?.body))).toMatchObject({
+      task_ids: ["filename-3", "filename-2", "filename-1"],
+    });
+  });
+
   it("没有活动任务时停止轮询", async () => {
     const completedTask = {
       ...taskResponse({ title: "静止任务", text: "已经完成。", voice: "zh-CN-XiaoxiaoNeural" }),
